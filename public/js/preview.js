@@ -8,7 +8,7 @@
  * alguém abre o primeiro documento, e ficam em cache depois disso.
  */
 
-import { esc } from './ui.js';
+import { esc, fileKind } from './ui.js';
 import { icon } from './icons.js';
 import { extrairTextoDoc } from './doc-text.js';
 
@@ -386,4 +386,77 @@ export async function montarPreviaDoc(alvo, url, { nome = 'documento', nota = nu
     );
     trocarNota('');
   }
+}
+
+/* ------------------------------------------- prévia de um arquivo qualquer */
+
+/**
+ * Corpo da prévia para um arquivo qualquer (documento do processo, correção,
+ * versão ou documento da Gestão de Terceiros).
+ *
+ * Devolve `{ kind, body }` e, para os formatos que precisam de JavaScript
+ * (`.docx` desenhado no navegador, `.doc` em texto), também `montar(host)` —
+ * chamado depois que a gaveta já está no DOM, com o próprio `<dialog>`.
+ *
+ * Mora aqui, e não no `app.js`, porque é a MESMA decisão para os dois lados: o
+ * `.docx` vai pelo docx-preview (com a conversão dos desenhos do Visio no
+ * servidor), o PDF e a imagem entram embutidos e o resto cai no aviso de
+ * "abra em nova aba". Assim o módulo de terceiros não inventa uma segunda
+ * prévia que envelhece diferente.
+ */
+export function previaDoArquivo(name, mime, url) {
+  const kind = fileKind(name, mime);
+  // O nome guardado (para o servidor preparar a cópia com os desenhos do Visio)
+  // sai do próprio endereço do arquivo: /files/<guardado>.
+  let stored = '';
+  try {
+    stored = decodeURIComponent(new URL(url, location.origin).pathname.replace(/^\/files\//, ''));
+  } catch {
+    stored = '';
+  }
+  if (kind === 'pdf') {
+    return {
+      kind,
+      body:
+        `<iframe class="preview-frame" src="${url}#view=FitH" title="Pré-visualização de ${esc(name)}"></iframe>` +
+        `<p class="sheet__note">No iPad, se o PDF não aparecer aqui, use “Abrir em nova aba”.</p>`,
+    };
+  }
+  if (kind === 'image') {
+    return { kind, body: `<img class="preview-image" src="${url}" alt="${esc(name)}" loading="lazy">` };
+  }
+  if (suportaPreviaDocx(name)) {
+    // .docx: o próprio navegador desenha o documento (sem passar pelo servidor).
+    return {
+      kind: 'docx',
+      body:
+        `<div class="preview-docx" data-docx-host></div>` +
+        `<p class="sheet__note">Prévia aproximada — o layout pode diferir do Word.</p>`,
+      montar: (host) => {
+        const alvo = host?.querySelector?.('[data-docx-host]');
+        if (alvo) montarPreviaDocx(alvo, url, { nome: name, stored });
+      },
+    };
+  }
+  if (ehDocAntigo(name)) {
+    // .doc: o navegador não desenha este formato, mas o texto é legível —
+    // lemos o próprio arquivo aqui e mostramos o conteúdo (sem layout).
+    return {
+      kind: 'doc',
+      body:
+        `<div class="preview-doc" data-doc-text-host></div>` +
+        `<p class="sheet__note" data-doc-note>Prévia em <b>texto</b> — este formato não guarda o layout.</p>`,
+      montar: (host) => {
+        const alvo = host?.querySelector?.('[data-doc-text-host]');
+        const nota = host?.querySelector?.('[data-doc-note]');
+        if (alvo) montarPreviaDoc(alvo, url, { nome: name, nota, stored });
+      },
+    };
+  }
+  return {
+    kind: 'file',
+    body:
+      `<div class="preview-fallback">${icon('file', 22)}` +
+      `<p>Este formato não tem pré-visualização no navegador. Abra ou baixe o arquivo.</p></div>`,
+  };
 }

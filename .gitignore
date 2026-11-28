@@ -22,3 +22,6 @@ backups/
 downloads/
 .downloads/
 shots/downloads/
+
+# capturas de bancada das rodadas de revisão (não são entregável)
+/_r*.png

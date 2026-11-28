@@ -85,7 +85,7 @@ export function renderFindings(state) {
         `placeholder="Buscar em notas e critérios…" aria-label="Buscar apontamentos"></label>` +
         `</div></div>`
       : '') +
-    `<div id="findings-results">${renderFindingsResults(state)}</div>` +
+    `<div id="findings-results" data-anima-lista>${renderFindingsResults(state)}</div>` +
     `</div>`
   );
 }

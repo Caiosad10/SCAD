@@ -48,14 +48,15 @@ import {
   fileKindLabel,
   stamp,
   markSave,
+  baixarCsv,
+  animarTroca,
+  animarListasMarcadas,
+  semMovimento,
 } from './ui.js';
 import { icon } from './icons.js';
 import {
-  suportaPreviaDocx,
-  ehDocAntigo,
-  montarPreviaDocx,
-  montarPreviaDoc,
   textoDoArquivo,
+  previaDoArquivo,
 } from './preview.js';
 import { diffTexto, resumoEmTexto } from './diff.js';
 import { changeNoteFormHtml, changeNoteHtml, diffBodyHtml, diffAvisoHtml } from './views/correction.js';
@@ -67,6 +68,32 @@ import { renderFindings, renderFindingsResults } from './views/findings.js';
 import { renderSettings } from './views/settings.js';
 import { renderCollections, renderCollection } from './views/collections.js';
 import {
+  validityScreen,
+  ensureValidityLoaded,
+  validityNavBadge,
+  validityActions,
+  configureValidity,
+  isValidityRoute,
+  validityMasthead,
+  validitySyncCheck,
+  montarPreviasDaFicha,
+  montarLinhasExpansivas,
+} from './validity.js';
+import { renderProfileScreen } from './views/profiles.js';
+import {
+  AREA_SGQ,
+  AREA_TERCEIROS,
+  ABAS_VALIDADE,
+  HOME_DO_AMBIENTE,
+  areaDoPerfil,
+  areaInfo,
+  abasTerceiros,
+  destinoDoAmbiente,
+  hashCanonico,
+  rotaDoHash,
+  rotuloDaAba,
+} from './routes.js';
+import {
   renderCheckRow,
   docSummaryHtml,
   checksHeadHtml,
@@ -77,13 +104,28 @@ import {
   evidenceBlockHtml,
 } from './views/checks.js';
 
-const NAV = [
+/**
+ * Navegação por AMBIENTE. O perfil decide qual cápsula aparece (ver `areaAtual`):
+ *
+ *  - `sgq` (Sergio, Diogenes): a cápsula do fluxo documental, exatamente como
+ *    era antes deste módulo existir — nenhum clique novo, nenhum item a mais;
+ *  - `terceiros`: a cápsula **do processo de validade aberto** (as quatro abas),
+ *    e só dentro de um processo — na lista de processos ela não aparece, como
+ *    em Coleções.
+ *
+ * A área de Gestão de Terceiros nasceu como área própria do setor (irmã de
+ * Coleções), não como item do fluxo documental: por isso o item "terceiros" saiu
+ * da cápsula e virou a cápsula inteira do outro ambiente.
+ */
+const NAV_SGQ = [
   { id: 'dashboard', href: '#/', label: 'Painel', icon: 'panel' },
   { id: 'documents', href: '#/documentos', label: 'Documentos', icon: 'docs' },
   { id: 'workbench', href: '#/analisar', label: 'Analisar', icon: 'analyze' },
   { id: 'findings', href: '#/apontamentos', label: 'Apontamentos', icon: 'findings' },
   { id: 'settings', href: '#/ajustes', label: 'Ajustes', icon: 'settings' },
 ];
+
+/** As quatro abas do processo de validade vivem em `routes.js` (com a cápsula). */
 
 const SCREEN_LABEL = {
   dashboard: 'Painel',
@@ -94,6 +136,7 @@ const SCREEN_LABEL = {
   settings: 'Ajustes',
   collections: 'Coleções',
   collection: 'Coleção',
+  perfil: 'Perfil',
 };
 
 const MAX_UPLOAD = 32 * 1024 * 1024;
@@ -106,9 +149,59 @@ const ACTIVE_NAV = {
   settings: 'settings',
 };
 
+/** Como o leitor de tela lê o badge da cápsula em cada área. */
+const NAV_BADGE_WORD = { findings: 'apontamento', 'v-painel': 'crítico' };
+
+/* ----------------------------------------------------- ambientes e perfil */
+
+/**
+ * Ambiente do perfil ativo — é ele que decide a cápsula, o cabeçalho e o que
+ * cada perfil pode alcançar (ver `destinoDoAmbiente` em `routes.js`). Sem perfil
+ * escolhido (ou perfil antigo, sem `area`) o SCAD abre no fluxo documental, como
+ * sempre abriu.
+ */
+function areaAtual() {
+  return areaDoPerfil(currentProfile());
+}
+
+const homeDoAmbiente = (area = areaAtual()) => HOME_DO_AMBIENTE[area] || '#/';
+
+/** Itens da cápsula no ambiente atual. Lista vazia = cápsula escondida. */
+function navItems() {
+  if (areaAtual() !== AREA_TERCEIROS) return NAV_SGQ;
+  // A cápsula do setor só aparece DENTRO de um processo de validade: na lista
+  // de processos ela fica escondida, como em Coleções.
+  const processo = ui.route?.name === 'terceiro' ? ui.route.id : null;
+  return abasTerceiros(processo);
+}
+
+function activeNavId() {
+  if (areaAtual() !== AREA_TERCEIROS) return ACTIVE_NAV[ui.route.name] || 'dashboard';
+  const aba = ABAS_VALIDADE.find((item) => item.tab === (ui.route.tab || 'painel'));
+  return aba ? aba.id : 'v-painel';
+}
+
 const mainEl = document.getElementById('main');
 const mastEl = document.getElementById('masthead');
 const navSlot = document.getElementById('nav-slot');
+
+/**
+ * Telas que entram em cascata: o Painel documental e as telas de Terceiros.
+ *
+ * Fica aqui, no topo, porque o `boot()` é chamado no fim do módulo e pinta a tela
+ * antes de o corpo do módulo terminar de rodar: declarada lá embaixo, esta
+ * constante estaria em TDZ na primeira pintura (`ReferenceError: Cannot access
+ * 'TELAS_COM_CASCATA' before initialization`) e o boot do cache quebrava.
+ */
+const TELAS_COM_CASCATA = ['dashboard', 'terceiros', 'terceiro'];
+
+/**
+ * Tela que já entrou em cascata. Sem isto, a cascata rodaria duas vezes na mesma
+ * entrada: uma na troca de tela (com os dados já carregados) e outra quando a
+ * leitura do módulo responde — e nas telas de Terceiros a segunda é justamente a
+ * que tem conteúdo.
+ */
+let chaveCascateada = null;
 
 const noteTimers = new Map();
 let importBusy = false;
@@ -126,6 +219,7 @@ const NAV_ENTER_MS = 820;
 let navReady = false;
 let navEl = null;
 let pillEl = null;
+let navSignature = '';
 let pillTrack = 0;
 let navActive = null;
 let mastheadMode = null;
@@ -136,6 +230,15 @@ let presenceDocId = null;
 let presenceModeName = null;
 
 /* ---------------------------------------------------------------- boot */
+
+// O módulo de terceiros redesenha a tela por conta própria (a carga dele é
+// assíncrona e chega depois do primeiro render) e navega para a ficha da
+// empresa depois de cadastrar. As duas coisas vêm do app para não criar
+// dependência circular entre os módulos.
+configureValidity({
+  refresh: (opcoes = {}) => renderAll({ preserveScroll: true, ...opcoes }),
+  navigate: (hash) => navigate(hash),
+});
 
 boot();
 
@@ -249,15 +352,17 @@ async function boot() {
 
   let paintedFromCache = false;
   const cached = readCachedState();
-  if (cached?.process) {
+  const cachedProfile = cached?.profiles?.find((item) => item.id === ui.profileId) || null;
+  // O perfil de terceiros não tem cache do fluxo documental: pintar de cache
+  // abriria Coleções para quem não pode ver Coleções.
+  if (cached?.process && areaDoPerfil(cachedProfile) !== AREA_TERCEIROS) {
     setState(cached);
-    const cachedProfile = cached.profiles?.find((item) => item.id === ui.profileId) || null;
     configureApi({ actor: cachedProfile?.id || null, process: cached.process.id });
     parseRoute();
     renderAll();
     revealApp(true);
     restoreScroll();
-    if (ui.route.name === 'dashboard') staggerDashboard();
+    if (ui.route.name === 'dashboard') staggerEntrada();
     paintedFromCache = true;
   }
 
@@ -276,30 +381,47 @@ async function boot() {
   setState(base);
   ui.health = await api.health().catch(() => null);
 
-  let profile = base.profiles?.find((item) => item.id === ui.profileId) || null;
+  const profile = base.profiles?.find((item) => item.id === ui.profileId) || null;
   configureApi({ actor: profile?.id || null, process: null });
 
-  const wanted = (base.processes || []).find((item) => item.id === ui.activeProcessId) || base.processes?.[0] || null;
-  if (wanted) {
-    try {
-      const scoped = await api.state(wanted.id);
-      setState(scoped);
-      setActiveProcess(wanted.id);
-      configureApi({ actor: profile?.id || null, process: wanted.id });
-      profile = scoped.profiles?.find((item) => item.id === ui.profileId) || profile;
-    } catch {
-      /* mantém a lista básica */
-    }
-  }
+  // Só o ambiente documental carrega o escopo de um processo (documentos,
+  // verificações, critérios). A Gestão de Terceiros tem leitura própria.
+  if (areaDoPerfil(profile) !== AREA_TERCEIROS) await abrirEscopoSGQ();
 
   parseRoute();
   rememberRoute();
   renderAll({ preserveScroll: paintedFromCache });
   revealApp();
-  if (ui.route.name === 'dashboard' && !paintedFromCache) staggerDashboard();
+  // No boot só o Painel documental entra em cascata: ele já pintou com os dados
+  // na mão. As telas de Terceiros pintam antes de o módulo responder, então a
+  // cascata delas vem no `cascata: true` do `loadValidity` — quando o conteúdo
+  // existe de verdade (ver `renderAll`).
+  if (ui.route.name === 'dashboard' && !paintedFromCache) staggerEntrada();
   if (!paintedFromCache) restoreScroll();
-  if (!profile) showProfilePicker(base.profiles || []);
+  if (!profile) {
+    // Porta de entrada: sem perfil lembrado o SCAD não escolhe por ninguém —
+    // abre a tela de perfis (nome + ambiente), em vez do chip silencioso.
+    history.replaceState(null, '', '#/perfil');
+    parseRoute();
+    renderAll({ preserveScroll: true });
+  }
   setInterval(syncIfIdle, 12000);
+}
+
+/** Carrega o escopo do último processo do fluxo documental (só no ambiente sgq). */
+async function abrirEscopoSGQ() {
+  const atual = getState();
+  const wanted =
+    (atual?.processes || []).find((item) => item.id === ui.activeProcessId) || atual?.processes?.[0] || null;
+  if (!wanted) return;
+  try {
+    const scoped = await api.state(wanted.id);
+    setState(scoped);
+    setActiveProcess(wanted.id);
+    configureApi({ actor: currentProfile()?.id || null, process: wanted.id });
+  } catch {
+    /* mantém a lista básica */
+  }
 }
 
 function paintApp() {
@@ -341,24 +463,32 @@ function showBootError(err) {
 
 /* --------------------------------------------------------------- rotas */
 
+/**
+ * Cada perfil só alcança o seu ambiente: o de terceiros nunca cai em Coleções
+ * (vai para a lista de processos) e o documental nunca cai na Gestão de
+ * Terceiros (volta para o Painel). A regra está em `routes.js`; a troca é
+ * `replaceState`, não uma navegação: o botão "voltar" do iPad não prende o
+ * usuário na tela errada.
+ */
+function aplicarAmbiente() {
+  const destino = destinoDoAmbiente(areaAtual(), ui.route);
+  if (destino) irPara(destino);
+}
+
+/** Troca a rota na marra (sem animação) e reflete em `ui.route`. */
+function irPara(hash) {
+  history.replaceState(null, '', hash);
+  ui.route = rotaDoHash(hash);
+}
+
 function parseRoute() {
-  const raw = (location.hash || '#/').replace(/^#/, '');
-  const clean = raw.startsWith('/') ? raw.slice(1) : raw;
-  let parts = [];
-  try {
-    parts = clean.split('/').filter(Boolean).map((part) => decodeURIComponent(part));
-  } catch {
-    parts = clean.split('/').filter(Boolean);
-  }
-
-  let route = { name: 'dashboard', id: null };
-  if (parts[0] === 'colecoes') route = parts[1] ? { name: 'collection', id: parts[1] } : { name: 'collections' };
-  else if (parts[0] === 'documentos') route = parts[1] ? { name: 'document', id: parts[1] } : { name: 'documents' };
-  else if (parts[0] === 'analisar') route = { name: 'workbench', id: parts[1] || null };
-  else if (parts[0] === 'apontamentos') route = { name: 'findings' };
-  else if (parts[0] === 'ajustes') route = { name: 'settings' };
-
+  const route = rotaDoHash(location.hash);
   ui.route = route;
+
+  // Endereço canônico da área: `#/terceiros/<pid>` vira `.../painel`, aba
+  // desconhecida cai no painel e a ficha é sempre `<pid>/empresas/<cid>`.
+  const canonico = hashCanonico(route);
+  if (canonico && location.hash !== canonico) history.replaceState(null, '', canonico);
 
   const state = getState();
   if (state?.process && route.name === 'workbench' && !route.id) {
@@ -368,7 +498,18 @@ function parseRoute() {
       history.replaceState(null, '', `#/analisar/${doc.id}`);
     }
   }
-  if (state && !state.process && !['collections', 'collection'].includes(ui.route.name)) {
+
+  aplicarAmbiente();
+
+  // Sem processo ativo o app só tem Coleções/Onboarding — menos a área de
+  // Gestão de Terceiros, que não depende de processo documental, e a tela de
+  // escolha do perfil.
+  if (
+    state &&
+    areaAtual() === AREA_SGQ &&
+    !state.process &&
+    !['collections', 'collection', 'perfil'].includes(ui.route.name)
+  ) {
     if ((state.collections || []).length) {
       ui.route = { name: 'collections', id: null };
       history.replaceState(null, '', '#/colecoes');
@@ -397,7 +538,8 @@ function navigate(hash, { force = false } = {}) {
 }
 
 function routeKey() {
-  return `${ui.route.name}:${ui.route.id || ''}`;
+  const r = ui.route;
+  return `${r.name}:${r.id || ''}:${r.tab || ''}:${r.empresa || ''}`;
 }
 
 async function handleRouteChange() {
@@ -423,8 +565,7 @@ async function handleRouteChange() {
   }
 
   navigating = true;
-  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const canAnimate = !reduce && typeof mainEl.animate === 'function';
+  const canAnimate = !semMovimento() && typeof mainEl.animate === 'function';
 
   try {
     if (canAnimate) {
@@ -460,7 +601,10 @@ async function handleRouteChange() {
         { duration: 210, easing: 'cubic-bezier(0.2, 0.7, 0.25, 1)' }
       );
     }
-    if (ui.route.name === 'dashboard') staggerDashboard();
+    if (TELAS_COM_CASCATA.includes(ui.route.name)) {
+      chaveCascateada = routeKey();
+      staggerEntrada();
+    }
   } finally {
     mainEl.style.pointerEvents = '';
     navigating = false;
@@ -476,9 +620,14 @@ function closeDialogs() {
   document.querySelectorAll('dialog[open]').forEach((dialog) => dialog.close());
 }
 
-/** Entrada em cascata dos blocos do painel (só na troca de tela, não a cada salvamento). */
-function staggerDashboard() {
-  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+/**
+ * Entrada em cascata dos blocos da tela (só na troca de tela, não a cada
+ * salvamento). Nasceu no Painel documental e, desde a rodada 5, vale também para
+ * as telas de Gestão de Terceiros — os cartões entram em sequência, na mesma
+ * linguagem da cápsula. A lista de telas está lá no topo (`TELAS_COM_CASCATA`).
+ */
+function staggerEntrada() {
+  if (semMovimento()) return;
   const root = mainEl.firstElementChild;
   if (!root) return;
   const blocks = [...root.children].filter((el) => el instanceof HTMLElement);
@@ -497,6 +646,8 @@ function staggerDashboard() {
 /* -------------------------------------------------------------- render */
 
 function screenLabel(route = ui.route) {
+  if (route.name === 'terceiros') return 'Gestão de Terceiros';
+  if (route.name === 'terceiro') return `${rotuloDaAba(route.tab)} · Gestão de Terceiros`;
   return SCREEN_LABEL[route.name] || 'Painel';
 }
 
@@ -508,21 +659,51 @@ function brandHtml() {
   );
 }
 
-function renderAll({ preserveScroll = false } = {}) {
+function renderAll({ preserveScroll = false, semAnimacao = false, cascata = false } = {}) {
   const y = window.scrollY;
   renderMasthead();
   renderNav();
   document.body.classList.toggle('nav-hidden', !navReady);
   mainEl.innerHTML = renderView();
+  // Fora da ficha do módulo de terceiros isto não faz nada. Dentro, monta as
+  // prévias que precisam de JavaScript depois do HTML na tela (`.docx` e `.doc`)
+  // — as de PDF e imagem já vieram prontas do render.
+  montarPreviasDaFicha();
+  // O mesmo gancho pós-render para o que é interação: abrir/fechar a linha do
+  // Painel com altura animada (o `<details>` sozinho mostraria tudo de uma vez).
+  montarLinhasExpansivas();
   document.title = `${screenLabel()} · SCAD`;
   if (preserveScroll) window.scrollTo(0, y);
   else window.scrollTo(0, 0);
   syncPresence();
+  // Fora da área do módulo isso não faz nada; dentro, dispara a leitura do
+  // endpoint próprio e redesenha quando a resposta chega.
+  ensureValidityLoaded();
+  // Troca no lugar (filtro escolhido, lista refeita depois de salvar): as listas
+  // marcadas entram com a transição curta. A repintura quando os dados chegam do
+  // servidor vem com `semAnimacao` — senão toda troca de tela animaria a lista
+  // de novo, logo depois do fade de entrada.
+  if (preserveScroll && !semAnimacao) animarListasMarcadas(mainEl);
+  // Cascata pedida por quem sabe que o conteúdo chegou (a leitura do módulo de
+  // Terceiros): nas telas de Terceiros a primeira pintura é vazia, então a
+  // cascata da troca de tela cairia no lugar vazio e se perderia no redesenho.
+  if (cascata && TELAS_COM_CASCATA.includes(ui.route.name) && chaveCascateada !== routeKey()) {
+    chaveCascateada = routeKey();
+    staggerEntrada();
+  }
 }
 
 function renderView() {
   const state = getState();
   if (!state) return '';
+  // A escolha do perfil é a porta de entrada: tela própria, sem cápsula.
+  if (ui.route.name === 'perfil') return renderProfileScreen(state.profiles || []);
+  // A área de Gestão de Terceiros não pertence a nenhum processo documental:
+  // resolve antes do bloco que devolve Coleções/Onboarding quando não há
+  // processo ativo. `aplicarAmbiente` já redirecionou o resto; a guarda aqui é
+  // só a rede de segurança para não desenhar a tela de outro ambiente.
+  if (isValidityRoute()) return validityScreen(ui.route);
+  if (areaAtual() === AREA_TERCEIROS) return validityScreen({ name: 'terceiros' });
   if (ui.route.name === 'collections') return renderCollections(state);
   if (ui.route.name === 'collection') return renderCollection(state, ui.route.id);
   if (!state.process) {
@@ -546,7 +727,7 @@ function renderView() {
 }
 
 function routeIsProcess() {
-  return !['collections', 'collection'].includes(ui.route.name);
+  return !['collections', 'collection', 'perfil'].includes(ui.route.name);
 }
 
 function metaLine(state) {
@@ -594,18 +775,50 @@ function metaLine(state) {
 function renderMasthead() {
   const state = getState();
   const browsing = ['collections', 'collection'].includes(ui.route.name);
-  const showProcess = Boolean(state?.process) && !browsing;
+  // A Gestão de Terceiros é área do setor, não de um processo documental: o
+  // cabeçalho dela tem o mesmo desenho do cabeçalho de um processo de Coleções
+  // (voltar, sobrancelha com o ambiente, nome do processo e os números), só que
+  // alimentado pelo payload do módulo.
+  const modulo = isValidityRoute();
+  const contextoValidade = modulo ? validityMasthead(ui.route) : null;
+  const showProcess = areaAtual() === AREA_SGQ && Boolean(state?.process) && !browsing && !modulo;
 
-  if (!showProcess) {
+  if (!showProcess && !contextoValidade) {
     if (mastheadMode !== 'bare') {
       mastheadMode = 'bare';
       mastEl.className = 'masthead masthead--bare';
       mastEl.innerHTML =
         `<div class="masthead__inner"><div class="masthead__top">` +
-        `<a class="brand" href="${browsing ? '#/colecoes' : '#/'}" aria-label="Início">${brandHtml()}</a>` +
+        `<a class="brand" href="${areaAtual() === AREA_TERCEIROS ? '#/terceiros' : browsing ? '#/colecoes' : '#/'}" aria-label="Início">${brandHtml()}</a>` +
         `<div class="masthead__tools">${profileChipHtml()}</div>` +
         `</div></div>`;
     }
+    syncProfileChip();
+    return;
+  }
+
+  if (contextoValidade) {
+    if (mastheadMode !== 'validade') {
+      mastheadMode = 'validade';
+      mastEl.className = 'masthead';
+      mastEl.innerHTML =
+        `<div class="masthead__inner">` +
+        `<div class="masthead__top">` +
+        `<a class="brand" href="#/terceiros" aria-label="Ir para os processos de validade">${brandHtml()}</a>` +
+        `<div class="masthead__tools">${profileChipHtml()}</div>` +
+        `</div>` +
+        `<div class="masthead__context">` +
+        `<div>` +
+        `<a class="masthead__back" href="#/terceiros">${icon('arrowLeft', 12)} <span>Processos de validade</span></a>` +
+        `<p class="eyebrow eyebrow--onink">Gestão de Terceiros</p>` +
+        `<h1 class="masthead__title" data-mast-title></h1>` +
+        `<p class="masthead__meta" data-mast-meta></p>` +
+        `</div></div></div>`;
+    }
+    const titulo = mastEl.querySelector('[data-mast-title]');
+    if (titulo && titulo.textContent !== contextoValidade.title) titulo.textContent = contextoValidade.title;
+    const metaModulo = mastEl.querySelector('[data-mast-meta]');
+    if (metaModulo) metaModulo.innerHTML = contextoValidade.metaHtml || '';
     syncProfileChip();
     return;
   }
@@ -688,12 +901,21 @@ function syncProfileChip() {
   if (name) name.textContent = profile ? profile.name : 'Escolher perfil';
   if (role) role.textContent = profile ? (profile.role === 'reviewer' ? 'revisor' : 'analista') : '';
   const chip = mastEl.querySelector('[data-profile-name]')?.closest('.profile-chip');
-  if (chip) chip.title = profile ? `Usando como ${profile.name} — trocar` : 'Escolher perfil';
+  // O ambiente do perfil entra no rótulo: é ele que explica por que a cápsula
+  // muda de itens quando se troca de perfil.
+  const ambiente = areaInfo(areaAtual()).label;
+  if (chip) {
+    chip.title = profile ? `Usando como ${profile.name} — ${ambiente}. Trocar de perfil` : 'Escolher perfil';
+  }
 }
 
 function ensureNav() {
   const state = getState();
-  const visible = Boolean(state?.process) && routeIsProcess();
+  const itens = navItems();
+  // A cápsula continua escondida nas telas de coleção, na escolha de perfil e no
+  // onboarding — e, na Gestão de Terceiros, na lista de processos: ela é a
+  // cápsula DO processo de validade (as quatro abas), não da área.
+  const visible = itens.length > 0 && routeIsProcess() && (Boolean(state?.process) || areaAtual() === AREA_TERCEIROS);
   if (!visible) {
     if (navReady) {
       navSlot.innerHTML = '';
@@ -701,17 +923,22 @@ function ensureNav() {
       navEl = null;
       pillEl = null;
       navActive = null;
+      navSignature = '';
     }
     return false;
   }
 
-  if (!navReady) {
+  // Os itens mudam quando o ambiente muda ou quando se troca de processo de
+  // validade (os hrefs levam o id): a assinatura evita remontar à toa.
+  const assinatura = itens.map((item) => `${item.id}:${item.href}`).join('|');
+  if (!navReady || navSignature !== assinatura) {
     navReady = true;
     navActive = null;
+    navSignature = assinatura;
     navSlot.innerHTML =
       `<div class="nav-shell nav-shell--enter"><nav class="nav" aria-label="Navegação principal">` +
       `<span class="nav__pill" aria-hidden="true"></span>` +
-      NAV.map(
+      itens.map(
         (item) =>
           `<a class="nav__link" href="${item.href}" data-nav="${item.id}">` +
           `${icon(item.icon, 20)}<span class="nav__label">${item.label}</span></a>`
@@ -766,8 +993,8 @@ function renderNav() {
 
   const state = getState();
   const s = overall(state);
-  const badges = { workbench: s.pendingDocs, findings: s.nc + s.obs };
-  const active = ACTIVE_NAV[ui.route.name] || 'dashboard';
+  const badges = { workbench: s.pendingDocs, findings: s.nc + s.obs, 'v-painel': validityNavBadge() };
+  const active = activeNavId();
   const activeChanged = navActive !== active;
   navActive = active;
 
@@ -791,8 +1018,8 @@ function renderNav() {
       badge.remove();
     }
 
-    const item = NAV.find((entry) => entry.id === id);
-    const word = id === 'findings' ? 'apontamento' : 'pendente';
+    const item = navItems().find((entry) => entry.id === id);
+    const word = NAV_BADGE_WORD[id] || 'pendente';
     const label = `${item ? item.label : ''}${
       count ? `, ${count} ${word}${count === 1 ? '' : 's'}` : ''
     }`;
@@ -882,7 +1109,7 @@ function bindEvents() {
     if (!(target instanceof Element)) return;
     if (target.matches('[data-filter="doc-order"]')) {
       ui.docOrder = target.value || 'default';
-      refreshDocList();
+      refreshDocList({ animar: true });
       scheduleSessionSave();
     } else if (target.name === 'preset' && target.type === 'radio') {
       const preset = PRESET_LIST.find((p) => p.id === target.value);
@@ -991,37 +1218,35 @@ function moveRowFocus(rows, focusedRow, delta) {
 
 /* ------------------------------------------------------------- ações */
 
-function showProfilePicker(profiles = []) {
-  const options = profiles
-    .map(
-      (profile) =>
-        `<button type="button" class="profile-option" data-profile-id="${profile.id}">` +
-        `<span class="profile-option__name">${esc(profile.name)}</span>` +
-        `<span class="stamp stamp--quiet">${profile.role === 'reviewer' ? 'revisor' : 'analista'}</span>` +
-        `</button>`
-    )
-    .join('');
-  const dialog = openSheet({
-    title: 'Quem está usando o SCAD?',
-    eyebrow: 'Perfil',
-    body:
-      (options || `<p class="sheet-message">Nenhum perfil cadastrado.</p>`) +
-      `<p class="sheet__note">O nome identifica suas ações no histórico.</p>`,
-    footer: `<button type="button" class="btn btn--ghost" data-close-profile>Só olhando</button>`,
-  });
-  dialog.querySelectorAll('[data-profile-id]').forEach((button) => {
-    button.addEventListener('click', () => {
-      const profile = profiles.find((item) => item.id === button.dataset.profileId);
-      setProfile(button.dataset.profileId);
-      configureApi({ actor: button.dataset.profileId });
-      dialog.close();
-      syncProfileChip();
-      heartbeatPresence();
-      renderAll({ preserveScroll: true });
-      if (profile) toast(`Perfil ativo: ${profile.name}`);
-    });
-  });
-  dialog.querySelector('[data-close-profile]')?.addEventListener('click', () => dialog.close());
+/**
+ * Escolha do perfil (tela `#/perfil`) — a porta de entrada do app.
+ *
+ * O perfil decide o **ambiente**. A navegação segue a régua:
+ *  - veio da tela de perfis → abre a home do ambiente escolhido;
+ *  - trocou de ambiente pelo chip → vai para a home do ambiente novo;
+ *  - trocou de perfil dentro do MESMO ambiente (Diogenes → Sergio) → fica onde
+ *    está: quem estava num documento continua no documento, agora como o outro.
+ * Nos dois casos a cápsula é remontada com os itens do ambiente.
+ */
+async function chooseProfile(id) {
+  const profile = (getState()?.profiles || []).find((item) => item.id === id);
+  if (!profile) return;
+  const areaAntes = areaAtual();
+  const area = areaDoPerfil(profile);
+  const veioDaEscolha = ui.route.name === 'perfil';
+  setProfile(profile.id);
+  configureApi({ actor: profile.id });
+  syncProfileChip();
+  heartbeatPresence();
+  // O escopo do fluxo documental é preguiçoso no ambiente de terceiros: quem
+  // entra no ambiente documental precisa do processo carregado antes de pintar.
+  if (area !== AREA_TERCEIROS && !getState()?.process) await abrirEscopoSGQ();
+  toast(`Perfil ativo: ${profile.name} — ${areaInfo(area).label}.`);
+  if (area !== areaAntes || veioDaEscolha) {
+    navigate(homeDoAmbiente(area), { force: true });
+    return;
+  }
+  renderAll({ preserveScroll: true });
 }
 
 async function openProcess(processId) {
@@ -1505,7 +1730,8 @@ const ACTIONS = {
   'open-process': (el) => openProcess(el.dataset.id),
   'new-collection': () => showNewCollection(),
   'new-process': (el) => showNewProcess(el.dataset.collectionId),
-  'switch-profile': () => showProfilePicker(getState()?.profiles || []),
+  'choose-profile': (el) => chooseProfile(el.dataset.id),
+  'switch-profile': () => navigate('#/perfil'),
   'open-import': () => openImportDialog(),
   'open-item-dialog': () => openItemDialog(),
   'evidence-delete': (el) => removeEvidence(el?.dataset?.evId),
@@ -1535,7 +1761,7 @@ const ACTIONS = {
   'filter-findings': (el) => {
     ui.findFilter = el.dataset.filter || 'all';
     saveSession();
-    refreshFindings();
+    refreshFindings({ animar: true });
     document.querySelectorAll('[data-action="filter-findings"]').forEach((button) => {
       button.setAttribute('aria-pressed', String(button.dataset.filter === ui.findFilter));
     });
@@ -1678,20 +1904,35 @@ const ACTIONS = {
   'preset-add': () => addChip(),
 };
 
+// Ações da área de Gestão de Terceiros (controle de validade). Ficam no módulo
+// `validity.js` para a área inteira viver fora do fluxo documental.
+Object.assign(ACTIONS, validityActions);
+
 /* ------------------------------------------------------- atualizações */
 
-function refreshDocList() {
+/**
+ * Redesenho parcial das duas listas do fluxo documental. `animar` é para troca
+ * por **clique** (filtro, ordem); digitação chama sem — animar a cada tecla vira
+ * tremor e parece lentidão.
+ */
+function refreshDocList({ animar = false } = {}) {
   const state = getState();
   const host = document.getElementById('doclist');
-  if (host) host.innerHTML = renderDocumentsList(state);
+  if (host) {
+    host.innerHTML = renderDocumentsList(state);
+    if (animar) animarTroca(host);
+  }
   const count = document.getElementById('doc-results');
   if (count) count.textContent = `${filterDocuments(state).length} de ${state.documents.length}`;
 }
 
-function refreshFindings() {
+function refreshFindings({ animar = false } = {}) {
   const state = getState();
   const host = document.getElementById('findings-results');
-  if (host) host.innerHTML = renderFindingsResults(state);
+  if (host) {
+    host.innerHTML = renderFindingsResults(state);
+    if (animar) animarTroca(host);
+  }
 }
 
 function refreshQueueCounts() {
@@ -1886,65 +2127,11 @@ async function clearNote(id) {
 
 /**
  * Corpo da prévia para um arquivo qualquer (atual, correção ou versão).
- * Devolve `body` já com os hosts e `montar(host)` para os formatos que
- * precisam de JavaScript (docx desenhado no navegador, .doc em texto).
+ *
+ * A decisão de formato vive em `preview.js` (`previaDoArquivo`), porque o
+ * módulo Gestão de Terceiros abre a mesma prévia nas gavetas dele: uma receita
+ * só, para os dois lados.
  */
-function previewBody(name, mime, url) {
-  const kind = fileKind(name, mime);
-  // O nome guardado (para o servidor preparar a cópia com os desenhos do Visio)
-  // sai do próprio endereço do arquivo: /files/<guardado>.
-  let stored = '';
-  try {
-    stored = decodeURIComponent(new URL(url, location.origin).pathname.replace(/^\/files\//, ''));
-  } catch {
-    stored = '';
-  }
-  if (kind === 'pdf') {
-    return {
-      kind,
-      body:
-        `<iframe class="preview-frame" src="${url}#view=FitH" title="Pré-visualização de ${esc(name)}"></iframe>` +
-        `<p class="sheet__note">No iPad, se o PDF não aparecer aqui, use “Abrir em nova aba”.</p>`,
-    };
-  }
-  if (kind === 'image') {
-    return { kind, body: `<img class="preview-image" src="${url}" alt="${esc(name)}" loading="lazy">` };
-  }
-  if (suportaPreviaDocx(name)) {
-    // .docx: o próprio navegador desenha o documento (sem passar pelo servidor).
-    return {
-      kind: 'docx',
-      body:
-        `<div class="preview-docx" data-docx-host></div>` +
-        `<p class="sheet__note">Prévia aproximada — o layout pode diferir do Word.</p>`,
-      montar: (host) => {
-        const alvo = host?.querySelector?.('[data-docx-host]');
-        if (alvo) montarPreviaDocx(alvo, url, { nome: name, stored });
-      },
-    };
-  }
-  if (ehDocAntigo(name)) {
-    // .doc: o navegador não desenha este formato, mas o texto é legível —
-    // lemos o próprio arquivo aqui e mostramos o conteúdo (sem layout).
-    return {
-      kind: 'doc',
-      body:
-        `<div class="preview-doc" data-doc-text-host></div>` +
-        `<p class="sheet__note" data-doc-note>Prévia em <b>texto</b> — este formato não guarda o layout.</p>`,
-      montar: (host) => {
-        const alvo = host?.querySelector?.('[data-doc-text-host]');
-        const nota = host?.querySelector?.('[data-doc-note]');
-        if (alvo) montarPreviaDoc(alvo, url, { nome: name, nota, stored });
-      },
-    };
-  }
-  return {
-    kind: 'file',
-    body:
-      `<div class="preview-fallback">${icon('file', 22)}` +
-      `<p>Este formato não tem pré-visualização no navegador. Abra ou baixe o arquivo.</p></div>`,
-  };
-}
 
 /**
  * Abre a prévia de um arquivo armazenado qualquer (documento, correção, versão).
@@ -1954,7 +2141,7 @@ function previewBody(name, mime, url) {
  */
 function openStoredPreview({ name, mime, size, stored, eyebrowLabel = null, doc = null }) {
   const url = api.fileUrl(stored);
-  const view = previewBody(name, mime, url);
+  const view = previaDoArquivo(name, mime, url);
   const state = getState();
   const review = doc ? reviewOfDoc(state, doc.id) : null;
   // O painel só faz sentido para documento do processo: item de listagem e
@@ -2138,8 +2325,8 @@ function openCompareCorrection(docId) {
   const review = reviewOfDoc(state, doc.id);
   const correction = doc.correction;
   const version = correctionVersion(doc);
-  const originalView = previewBody(doc.name, doc.mime, api.fileUrl(doc.stored));
-  const correctedView = previewBody(correction.name, correction.mime, api.fileUrl(correction.stored));
+  const originalView = previaDoArquivo(doc.name, doc.mime, api.fileUrl(doc.stored));
+  const correctedView = previaDoArquivo(correction.name, correction.mime, api.fileUrl(correction.stored));
   const canApproveNow = reviewer && review.status === 'awaiting';
   const mine = currentProfile(state)?.id === correction.by;
   const diffPanelId = `compare-diff-${Math.random().toString(36).slice(2, 8)}`;
@@ -2465,7 +2652,7 @@ function openAddCorrection(docId) {
     selectedHost.innerHTML =
       `${icon('file', 14)} <span class="correction-selected__name">${esc(file.name)}</span>` +
       `<span class="correction-selected__size">${fmtBytes(file.size)}</span>`;
-    const view = previewBody(file.name, file.type, objectUrl);
+    const view = previaDoArquivo(file.name, file.type, objectUrl);
     previewHost.innerHTML = `<div class="correction-preview__body">${view.body}</div>`;
     view.montar?.(previewHost.querySelector('.correction-preview__body'));
     confirm.disabled = false;
@@ -3676,23 +3863,8 @@ function editFinding(checkId) {
 
 /* ------------------------------------------------------------ exportação */
 
-function csvCell(value) {
-  return `"${String(value ?? '').replace(/"/g, '""')}"`;
-}
-
 function dateStamp() {
   return new Date().toISOString().slice(0, 10);
-}
-
-function downloadBlob(blob, filename) {
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.append(anchor);
-  anchor.click();
-  anchor.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
 function exportCsv() {
@@ -3755,20 +3927,30 @@ function exportCsv() {
       ]);
     }
   }
-  const csv = rows.map((row) => row.map(csvCell).join(';')).join('\r\n');
-  const blob = new Blob([`\ufeff${csv}`], { type: 'text/csv;charset=utf-8' });
-  downloadBlob(blob, `scad-${processCode || 'verificacoes'}-${dateStamp()}.csv`);
-  toast('CSV exportado com as verificações.');
-}
+  baixarCsv(`scad-${processCode || 'verificacoes'}-${dateStamp()}.csv`, rows);
+  toast('CSV exportado com as verificações.');}
 
 /* -------------------------------------------------------------- sincronia */
 
 async function syncIfIdle() {
   const state = getState();
-  if (!state?.process || document.hidden || importBusy || syncing || navigating) return;
+  if (!state || document.hidden || importBusy || syncing || navigating) return;
   if (activeWrites > 0 || noteTimers.size > 0) return;
   if (isEditing() || document.querySelector('dialog[open]')) return;
   if (!navigator.onLine) return;
+  // Ambiente de Gestão de Terceiros: não há processo documental para sincronizar
+  // — o que pode ter mudado em outro dispositivo é o payload do módulo.
+  if (areaAtual() === AREA_TERCEIROS) {
+    if (!isValidityRoute()) return;
+    syncing = true;
+    try {
+      await validitySyncCheck();
+    } finally {
+      syncing = false;
+    }
+    return;
+  }
+  if (!state.process) return;
   syncing = true;
   try {
     const next = await api.state(getState().process?.id);

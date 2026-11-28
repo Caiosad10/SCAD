@@ -506,12 +506,11 @@ p {
   font-variant-numeric: tabular-nums;
 }
 
+/* Na aba ativa o badge some: colado ao rótulo ele virava "Painel4". O badge
+   inativo (canto do ícone) continua como sempre — o aviso é de quem NÃO está
+   na tela, e ali não há rótulo ao lado para colar. */
 .nav__link[aria-current="page"] .nav__badge {
-  position: static;
-  background: rgba(247, 244, 235, 0.94);
-  color: var(--blue-strong);
-  box-shadow: none;
-  margin-left: 1px;
+  display: none;
 }
 
 /* ------------------------------------------------------------- botões */
@@ -1643,6 +1642,19 @@ p {
   color: var(--muted);
 }
 
+/* `segmented--wrap` nasceu na revisão 3 marcado no HTML e sem estilo: com as 8
+   faixas de vencimento o controle não quebrava linha e impunha 746px de largura
+   mínima — era o que estourava a coluna da bancada e invadia o painel ao lado. */
+.segmented--wrap {
+  display: flex;
+  flex-wrap: wrap;
+  border-radius: var(--r-lg);
+}
+
+.segmented--wrap button {
+  border-radius: var(--r-md);
+}
+
 .segmented--mini button {
   min-height: 30px;
   padding: 0 9px;
@@ -2568,14 +2580,10 @@ p {
   line-height: 1.45;
 }
 
-@media (min-width: 760px) {
-  .field input,
-  .field textarea,
-  .field select {
-    font-size: 14px;
-  }
-}
-
+/* O campo é 16px em qualquer largura. Havia aqui um `@media (min-width: 760px)`
+   baixando para 14px "por densidade" — e 760px é o iPad de pé: o iOS dá zoom na
+   página inteira ao focar um campo abaixo de 16px (achado I4 do laudo crítico).
+   Com 44px de altura, 16px não aperta nada no desktop. */
 .field textarea {
   resize: vertical;
   min-height: 78px;
@@ -4071,6 +4079,110 @@ p {
 .profile-option__name {
   font-size: 14px;
   font-weight: 600;
+}
+
+/* ------------------------- escolha do perfil (views/profiles.js, #/perfil) */
+/* É a porta de entrada quando não há perfil lembrado: cada perfil mostra o
+   ambiente que vai abrir. Substitui a gaveta silenciosa da revisão 1. */
+
+.page--profile {
+  gap: 22px;
+}
+
+.profile-group {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.profile-group__head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.profile-group__title {
+  font-family: var(--font-serif);
+  font-size: 1.1rem;
+  font-weight: 400;
+}
+
+.profile-group__hint {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.profile-group__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 14px;
+}
+
+.profile-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  min-height: 152px;
+  padding: 18px 20px 20px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-lg);
+  background: var(--card);
+  box-shadow: var(--shadow-1);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease);
+}
+
+.profile-card:hover {
+  border-color: var(--blue);
+  box-shadow: var(--shadow-2);
+}
+
+.profile-card:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.profile-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+}
+
+.profile-card__name {
+  font-family: var(--font-serif);
+  font-size: 1.2rem;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.profile-card__area {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--blue-strong);
+}
+
+.profile-card--terceiros .profile-card__area {
+  color: var(--obs);
+}
+
+.profile-card__hint {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.profile-card__go {
+  margin-top: auto;
+  color: var(--muted-soft);
+  opacity: 0.6;
 }
 
 .collection-grid {
@@ -5895,3 +6007,1828 @@ button.version-row:hover {
   }
 }
 
+/* ==========================================================================
+   Gestão de Terceiros (controle de validade)
+
+   Área própria do setor, irmã de Coleções: a lista de processos e — dentro de
+   um processo — as quatro abas (Painel, Empresas, Requisitos, Ajustes) e a
+   ficha da empresa. Tudo reaproveita .card/.metric/.stamp/.chip/.segmented/.btn
+   do SCAD; só o arranjo destas telas é novo.
+
+   Régua de densidade (o que mudou da revisão 1):
+     - uma tela, um assunto — nada de painel + catálogo + ações na mesma tela;
+     - contadores são CÉLULAS de um cartão, não sete cartões empilhados;
+     - 2–3 cartões por linha com 16px de respiro (mesma régua de .collection-grid);
+     - o secundário fica atrás de um clique (<details> no cartão do documento);
+     - alvo de toque ≥ 34px em tudo que é clicável nesta área.
+   ========================================================================== */
+
+/* ------------------------------------------- lista de processos (#/terceiros) */
+
+.validity-processes {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 16px;
+}
+
+.validity-process {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 18px 20px 20px;
+  color: inherit;
+  text-decoration: none;
+  transition: border-color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease);
+}
+
+.validity-process:hover {
+  border-color: var(--line-strong);
+  box-shadow: var(--shadow-2);
+}
+
+.validity-process:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.validity-process__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.validity-process__go {
+  color: var(--muted-soft);
+  opacity: 0.5;
+}
+
+.validity-process:hover .validity-process__go {
+  opacity: 0.9;
+}
+
+.validity-process__name {
+  font-family: var(--font-serif);
+  font-size: 1.24rem;
+  line-height: 1.18;
+  overflow-wrap: anywhere;
+}
+
+.validity-process__desc {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.validity-process__stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.validity-process__stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.validity-process__stat b {
+  font-family: var(--font-serif);
+  font-size: 1.32rem;
+  font-weight: 400;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.validity-process__stat em {
+  font-style: normal;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.validity-process__stat.is-risk b {
+  color: var(--nc);
+}
+
+/* --------------------------------------------- contadores (aba Painel) */
+
+.validity-counts__grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--line-soft);
+}
+
+.validity-count {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 14px 16px 16px;
+  background: var(--card);
+}
+
+.validity-count__value {
+  font-family: var(--font-serif);
+  font-size: 1.7rem;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.validity-count--nc .validity-count__value {
+  color: var(--nc);
+}
+
+.validity-count--obs .validity-count__value {
+  color: var(--obs);
+}
+
+.validity-count--ok .validity-count__value {
+  color: var(--ok);
+}
+
+.validity-count__label {
+  margin-top: 3px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.validity-count__sub {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--muted-soft);
+}
+
+/* ------------------------------------- pendências e avisos (topo do painel) */
+
+.validity-pend {
+  display: flex;
+  flex-wrap: wrap;
+  overflow: hidden;
+}
+
+.validity-pend__item {
+  flex: 1 1 200px;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px 18px;
+  border-left: 1px solid var(--line-soft);
+  /* O fundo só muda para marcar a escolha — e com transição, para a troca de
+     filtro não piscar. */
+  transition: background var(--t-fast) var(--ease);
+}
+
+.validity-pend__item:first-child {
+  border-left: 0;
+}
+
+/* Até a rodada 5 a célula "Pendências" (a soma das outras duas) tinha fundo
+   próprio, com a **mesma cor** do estado selecionado: ela nascia parecendo
+   escolhida e nunca voltava. Agora fundo pintado = escolhido, e só. A célula
+   total se distingue pelo rótulo ("falta entregar + falta anexar") e pelo
+   número — sem classe extra para isso. */
+
+.validity-pend__num {
+  font-family: var(--font-serif);
+  font-size: 1.6rem;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.validity-pend__label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.validity-pend__label em {
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+/* ------------------------------------------------ painéis (críticos etc.) */
+
+.validity-panel__tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 14px 20px 0;
+}
+
+/* Contagem + botão à direita do título, sem o `space-between` jogar a contagem
+   para o meio do cabeçalho. */
+.section-head__side {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+  align-self: center;
+  flex-wrap: wrap;
+}
+
+.validity-panel__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 26px 20px 28px;
+  text-align: center;
+}
+
+.validity-panel__empty p {
+  max-width: 46ch;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.validity-panel__foot {
+  display: block;
+  margin-top: 4px;
+  padding: 11px 20px 14px;
+  border-top: 1px solid var(--line-soft);
+  font-size: 11px;
+  color: var(--muted-soft);
+}
+
+/* Mesmo motivo do `.validity-hint`: ícone inline em vez de flex, para marcação
+   no meio da frase não virar coluna. */
+.validity-panel__foot .ic {
+  display: inline-block;
+  vertical-align: -2px;
+  margin-right: 6px;
+}
+
+/* ----------------------------------------------------------- críticos */
+
+.validity-criticos {
+  display: flex;
+  flex-direction: column;
+  padding: 2px 20px 8px;
+}
+
+.validity-critico {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  min-height: 52px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line-soft);
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.validity-critico:first-child {
+  border-top: 0;
+}
+
+.validity-critico__stamp .stamp {
+  min-width: 84px;
+  justify-content: center;
+}
+
+/* O documento pode acumular dois selos — a faixa e "Em cobrança" (atributo, não
+   faixa — revisão de 27/11). A coluna é estreita, então eles **empilham** em vez
+   de disputar a largura da linha. */
+.validity-critico__stamp {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.validity-critico__copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.validity-critico__name {
+  font-size: 13.5px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.validity-critico__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.validity-critico__meta i,
+.validity-company__meta i,
+.validity-req__copy i,
+.validity-doc__sub i {
+  font-style: normal;
+  color: var(--muted-soft);
+}
+
+.validity-critico__go,
+.validity-company__go {
+  color: var(--muted-soft);
+  opacity: 0.5;
+}
+
+.validity-critico:hover .validity-critico__go,
+.validity-company:hover .validity-company__go {
+  opacity: 0.9;
+}
+
+/* ------------------------------------------------------ lista de empresas */
+/* 2–3 por linha: no iPad deitado (1194) ficam três; de pé (834), duas. Com uma
+   coluna só o cartão ficava largo demais e a lista, interminável. */
+
+.validity-empresas {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 16px;
+}
+
+.validity-company {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+  padding: 16px 18px 17px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-lg);
+  background: var(--card);
+  box-shadow: var(--shadow-1);
+  color: var(--ink);
+  text-decoration: none;
+  transition: border-color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease);
+}
+
+.validity-company:hover {
+  border-color: var(--line-strong);
+}
+
+.validity-company:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.validity-company__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.validity-company__name {
+  font-family: var(--font-serif);
+  font-size: 1.06rem;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.validity-company__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.validity-company__selos {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.validity-company__pend,
+.validity-company__ok {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.validity-company__pend {
+  color: var(--nc);
+}
+
+.validity-company__ok {
+  color: var(--ok);
+}
+
+.validity-company__pend .ic,
+.validity-company__ok .ic {
+  flex: none;
+}
+
+.validity-notes {
+  margin-top: 8px;
+  max-width: 72ch;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+/* ------------------------------------------------------- catálogo (ficha) */
+
+.validity-reqs {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 4px 20px 16px;
+  list-style: none;
+}
+
+.validity-req {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 40px;
+  gap: 12px;
+  align-items: center;
+  min-height: 44px;
+  padding: 9px 0;
+  border-top: 1px solid var(--line-soft);
+}
+
+.validity-req:first-child {
+  border-top: 0;
+}
+
+.validity-req__stamp .stamp {
+  min-width: 82px;
+  justify-content: center;
+}
+
+.validity-req__copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.validity-req__copy strong {
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+}
+
+.validity-req.is-done .validity-req__copy strong {
+  color: var(--ink-3);
+}
+
+.validity-req__copy span {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.validity-req__fora {
+  color: var(--obs);
+  font-weight: 600;
+}
+
+/* ----------------------------------------------------- documentos (ficha) */
+
+.validity-docs {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 20px 20px;
+}
+
+/* Pé do cartão do requisito: o **ponto único** para cadastrar documento. No
+   estado vazio quem aparece é o botão grande; com documento já cadastrado, esta
+   ação discreta mantém possível um segundo documento no mesmo requisito. */
+.validity-docs__foot {
+  display: flex;
+  justify-content: flex-end;
+  padding: 0 20px 18px;
+}
+
+.validity-doc {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-md);
+  background: var(--card-soft);
+}
+
+.validity-doc__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.validity-doc__title {
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.validity-doc__name {
+  font-family: var(--font-serif);
+  font-size: 1.02rem;
+  font-weight: 400;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.validity-doc__sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.validity-doc__facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(136px, 1fr));
+  gap: 8px 14px;
+  margin: 0;
+}
+
+.validity-doc__facts > div {
+  min-width: 0;
+}
+
+.validity-doc__facts dt {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted-soft);
+}
+
+.validity-doc__facts dd {
+  margin: 3px 0 0;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.validity-doc__warn {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 8px 10px;
+  border: 1px solid rgba(125, 90, 22, 0.22);
+  border-radius: var(--r-sm);
+  background: var(--obs-soft);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--obs);
+}
+
+.validity-doc__warn .ic {
+  flex: none;
+  margin-top: 1px;
+}
+
+.validity-doc__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.validity-foot {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 4px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--muted-soft);
+}
+
+.validity-foot .ic {
+  flex: none;
+}
+
+/* --------------------------------------------- barra de filtros (aba Empresas) */
+/* Sem cartão em volta: a matriz abaixo já é uma grade de cartões — um cartão a
+   mais só para os filtros era parte do "amontoado" da revisão 1. */
+
+.validity-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+/* ------------------------------------------------------- aviso de contexto */
+
+/* Bloco, e NÃO flex: com `display: flex` cada `<b>` do meio da frase virava uma
+   coluna da grade e a explicação saía picada em pedaços ("parece quebrado").
+   Com o ícone inline, qualquer marcação no meio da frase se comporta como texto. */
+.validity-hint {
+  display: block;
+  margin: 0;
+  padding: 12px 20px 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.validity-hint .ic {
+  display: inline-block;
+  vertical-align: -2px;
+  margin-right: 6px;
+}
+
+/* Dentro do formulário o invólucro já dá o respiro (`.validity-form` tem
+   `padding` e `gap` entre os irmãos): sem isto o texto de apoio saía com 20px a
+   mais de recuo que os campos logo acima dele. O `--inline` é o mesmo caso
+   dentro do pé do cartão. */
+.validity-form > .validity-hint,
+.validity-hint--inline {
+  padding: 0;
+}
+
+/* --------------------------------------- vocabulário de requisitos (aba) */
+
+.validity-vocab__list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 4px 20px 16px;
+  list-style: none;
+}
+
+.validity-vocab {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  min-height: 52px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line-soft);
+}
+
+.validity-vocab:first-child {
+  border-top: 0;
+}
+
+.validity-vocab__copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.validity-vocab__copy strong {
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+}
+
+.validity-vocab__copy span {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.validity-vocab__copy i {
+  font-style: normal;
+  color: var(--muted-soft);
+}
+
+.validity-vocab__uso {
+  color: var(--blue) !important;
+}
+
+.validity-vocab__tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.iconbtn--danger:hover {
+  background: var(--nc-soft);
+  color: var(--nc);
+}
+
+/* ------------------------------------------ linha de fatos do documento */
+/* Validade, situação e arquivo ficam à vista; atualização, retenção e descarte
+   abrem no <details> — o cartão deixou de ter seis campos abertos. */
+
+.validity-doc__line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 14px;
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+
+.validity-doc__line b {
+  margin-right: 4px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 400;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted-soft);
+}
+
+.validity-doc__more {
+  border-top: 1px solid var(--line-soft);
+  padding-top: 2px;
+}
+
+.validity-doc__more summary {
+  display: inline-flex;
+  align-items: center;
+  min-height: 34px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  cursor: pointer;
+  list-style: none;
+}
+
+.validity-doc__more summary::-webkit-details-marker {
+  display: none;
+}
+
+.validity-doc__more summary::before {
+  content: "+";
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  margin-right: 7px;
+  font-size: 13px;
+  color: var(--muted-soft);
+}
+
+.validity-doc__more[open] summary::before {
+  content: "–";
+}
+
+.validity-doc__more summary:hover {
+  color: var(--ink);
+}
+
+.validity-doc__more .validity-doc__facts {
+  padding: 2px 0 8px;
+}
+
+/* --------------------------------------------- formulário (aba Ajustes) */
+
+.validity-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 20px 18px;
+}
+
+.validity-form__foot {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.validity-danger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 16px 20px 20px;
+}
+
+.validity-danger p {
+  max-width: 62ch;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.validity-panel--danger .section-head__title {
+  color: var(--nc);
+}
+
+/* ----------------------------------------------- alvos de toque (≥ 34px) */
+/* A área é usada no iPad, na mão: nada clicável abaixo da régua de toque do
+   resto do SCAD (o botão pequeno já tem 36px; a cápsula segmentada vem junto). */
+
+.page--validity .btn,
+.page--validity .segmented button,
+.page--validity .validity-doc__more summary {
+  min-height: 34px;
+}
+
+/* ------------------------------------------------------- seleção de chips */
+
+.req-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.req-picker .chip {
+  min-height: 36px;
+  padding: 6px 12px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.req-picker .chip:hover {
+  border-color: var(--line-strong);
+}
+
+.chip--on {
+  border-color: rgba(35, 82, 122, 0.45);
+  background: var(--blue-soft);
+  color: var(--blue-strong);
+  font-weight: 600;
+}
+
+.chip--on .ic {
+  color: var(--blue);
+}
+
+/* O `.chip` nasceu como pílula estática com botão dentro; quando ELE é o botão
+   (o filtro "Em cobrança" de Vencimentos, rodada 6) precisa de base própria —
+   sem isto o navegador desenharia o botão com a fonte e o cursor do sistema. */
+button.chip {
+  appearance: none;
+  font: inherit;
+  cursor: pointer;
+  transition:
+    background var(--t-fast) var(--ease),
+    border-color var(--t-fast) var(--ease),
+    color var(--t-fast) var(--ease);
+}
+
+button.chip:hover {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+button.chip b {
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+button.chip.chip--on b {
+  color: var(--blue-strong);
+}
+
+.req-novo {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--r-md);
+  background: var(--card-soft);
+}
+
+/* O checkbox não é um campo de texto: ele não ocupa a linha inteira. */
+.field--check .check-option {
+  display: inline-flex;
+  align-self: flex-start;
+  min-height: 34px;
+  background: var(--card-soft);
+}
+
+.field__hint--warn {
+  color: var(--obs);
+}
+
+/* -------------------------------------------------------------- cobrança */
+
+.validity-mail__to,
+.validity-mail__subject {
+  font-size: 13px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.validity-mail__body {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 280px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--card-soft);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ink-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ----------------------------------------------------------------- trilha */
+
+.validity-events {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.validity-event {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line-soft);
+}
+
+.validity-event:first-child {
+  border-top: 0;
+}
+
+.validity-event__when {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.validity-event__when em {
+  font-style: normal;
+  color: var(--muted-soft);
+}
+
+.validity-event__copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.validity-event__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.validity-event__head b {
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.validity-event__head i {
+  font-style: normal;
+  color: var(--muted-soft);
+}
+
+.validity-event__change {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.validity-event__change em {
+  font-family: var(--font-sans);
+  font-style: normal;
+  font-size: 11px;
+  color: var(--muted-soft);
+}
+
+.validity-event__note {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.validity-charges {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.validity-charges li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.validity-charges b {
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+
+/* -------------------------------------------------------------- estreito */
+
+/* iPad de pé (834) e netbook: quatro colunas bastam para as sete faixas. */
+@media (max-width: 1099px) {
+  .validity-counts__grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  /* Sete células em quatro colunas: a última ocupa duas e a fileira fecha
+     exata (senão sobrava um vão vazio no fim da régua — revisão de 27/11). */
+  .validity-counts__grid > .validity-count:last-child {
+    grid-column: span 2;
+  }
+}
+
+/* Quatro células de natureza (rodada 7): na largura do iPad de pé três não cabem
+   com a quarta — ela sobrava sozinha e esticada na linha de baixo. Duas por
+   linha, com o divisor de cima separando as duas fileiras. */
+@media (min-width: 761px) and (max-width: 900px) {
+  .validity-pend__item {
+    flex: 1 1 calc(50% - 1px);
+  }
+
+  .validity-pend__item:nth-child(3),
+  .validity-pend__item:nth-child(4) {
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .validity-pend__item:nth-child(3) {
+    border-left: 0;
+  }
+}
+
+@media (max-width: 760px) {
+  .validity-pend__item {
+    border-left: 0;
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .validity-pend__item:first-child {
+    border-top: 0;
+  }
+  .validity-critico__go,
+  .validity-company__go {
+    display: none;
+  }
+
+  .validity-doc__actions .btn {
+    flex: 1 1 45%;
+  }
+
+  .validity-req {
+    grid-template-columns: auto minmax(0, 1fr) 40px;
+  }
+
+  /* Uma coluna só na lista: no celular o cartão de empresa fica inteiro. */
+  .validity-empresas,
+  .validity-processes {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .validity-toolbar {
+    align-items: stretch;
+  }
+
+  .validity-toolbar .toolbar__right {
+    width: 100%;
+  }
+
+  .validity-toolbar .search {
+    flex: 1 1 180px;
+  }
+
+  .validity-vocab {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .validity-danger {
+    align-items: stretch;
+  }
+}
+
+@media (max-width: 620px) {
+  .validity-counts__grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 480px) {
+  .validity-doc__actions .btn {
+    flex: 1 1 100%;
+  }
+
+  .validity-event {
+    grid-template-columns: 1fr;
+    gap: 3px;
+  }
+
+  .validity-event__when {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 8px;
+  }
+
+  .validity-process__stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* ================================================= Gestão de Terceiros 3 */
+/* Revisão 3: contadores-filtro, seletor de pendências, matriz empresa ×
+   requisito no Painel e a lista de empresas na espinha do `.doclist`. As
+   classes de matriz e de lista acima são reusadas como estão. */
+
+/* Contador de faixa é link para Vencimentos: mesma célula, com cara de clique. */
+a.validity-count {
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background var(--t-fast);
+}
+
+@media (hover: hover) {
+  .validity-count:hover {
+    background: var(--card-soft);
+  }
+}
+
+.validity-count:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
+
+/* Seletor de pendências: as células do bloco de baixo, agora botões. O `:where()`
+   não soma especificidade, então o fundo aqui é só o padrão — quem pinta é o
+   estado escolhido (`[aria-pressed="true"]`), e desde a rodada 5 nada mais
+   disputa esse fundo com ele. */
+:where(button.validity-pend__item) {
+  appearance: none;
+  border: 0;
+  background: var(--card);
+  font: inherit;
+  text-align: left;
+  color: inherit;
+  cursor: pointer;
+}
+
+.validity-pend__item:hover {
+  background: var(--card-soft);
+}
+
+.validity-pend__item:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: -3px;
+}
+
+.validity-pend__item[aria-pressed="true"] {
+  background: var(--card-soft);
+  box-shadow: inset 0 -3px 0 var(--blue);
+}
+
+/* Célula vazia da matriz: "falta entregar". Vazia de propósito — o vazio é a
+   informação —, mas com alvo de toque e contorno no hover/foco para não
+   parecer lugar nenhum. */
+.matrix__cell--empty {
+  border: 1px dashed transparent;
+  background: transparent;
+}
+
+@media (hover: hover) {
+  .matrix__cell--empty:hover {
+    transform: none;
+    border-color: var(--line-strong);
+    background: rgba(19, 28, 35, 0.03);
+  }
+}
+
+.matrix__cell--empty:focus-visible {
+  border-color: var(--blue);
+}
+
+.matrix__legend-empty i {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 5px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 3px;
+}
+
+/* Lista de empresas: a espinha do `.docrow` com a anatomia de empresa —
+   índice, ícone, nome + CNPJ, meta, selos de faixa, pendência e seta. */
+.docrow--empresa {
+  grid-template-columns: 26px 36px minmax(0, 1fr) auto minmax(0, 240px) 20px;
+}
+
+.docrow--empresa .docrow__icon--empresa {
+  color: var(--blue);
+}
+
+.docrow--empresa .docrow__icon--empresa::after {
+  display: none;
+}
+
+.docrow__selos {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  justify-content: flex-end;
+}
+
+.docrow--empresa .validity-company__pend,
+.docrow--empresa .validity-company__ok {
+  min-width: 0;
+  font-size: 11.5px;
+}
+
+.docrow--empresa .validity-company__pend span,
+.docrow--empresa .validity-company__ok span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.docrow--empresa .docrow__go {
+  display: grid;
+  place-items: center;
+}
+
+@media (max-width: 1099px) {
+  .docrow--empresa {
+    grid-template-columns: 26px 36px minmax(0, 1fr) auto minmax(0, 180px) 20px;
+  }
+}
+
+/* No iPad de pé e no celular os selos saem e a pendência continua: é ela que
+   pede ação. */
+@media (max-width: 820px) {
+  .docrow--empresa {
+    grid-template-columns: 22px 34px minmax(0, 1fr) minmax(0, 170px);
+  }
+
+  .docrow--empresa .docrow__selos,
+  .docrow--empresa .docrow__go {
+    display: none;
+  }
+}
+
+@media (max-width: 560px) {
+  .docrow--empresa {
+    grid-template-columns: 22px 34px minmax(0, 1fr);
+    row-gap: 6px;
+  }
+
+  .docrow--empresa .validity-company__pend,
+  .docrow--empresa .validity-company__ok {
+    grid-column: 3 / -1;
+  }
+}
+
+/* ------------------------------------------- barra de filtros de Vencimentos */
+/* Ela mora dentro de um cartão, depois do cabeçalho: sem padding próprio, os
+   controles encostavam na borda. E os `<select>` estavam crus, sem o visual dos
+   outros seletores do SCAD. */
+
+.validity-toolbar--venc {
+  padding: 13px 20px 16px;
+}
+
+.validity-toolbar--venc select {
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--card);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  max-width: 240px;
+}
+
+.validity-toolbar--venc select:focus {
+  outline: none;
+  border-color: var(--blue);
+  box-shadow: 0 0 0 3px rgba(35, 82, 122, 0.11);
+}
+
+/* A busca não estica: ela é um filtro entre outros, não o dono da barra. */
+.validity-toolbar--venc .search {
+  flex: 0 1 300px;
+  min-width: 210px;
+  max-width: 300px;
+}
+
+/* ============================== Vencimentos — lista agrupada por empresa */
+/* Mesmo padrão da tela de Apontamentos: cartões de grupo (lá o grupo é um
+   documento e as linhas são os critérios; aqui o grupo é a empresa e as linhas
+   são os documentos dela), com as ações na própria linha. A bancada de duas
+   colunas foi aposentada — a ficha absorveu o detalhe do documento. */
+
+.venc-groups {
+  display: grid;
+  gap: 14px;
+}
+
+.venc-group {
+  overflow: hidden;
+}
+
+.venc-group__head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  background: var(--card-soft);
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.venc-group__name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.venc-group__name:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.venc-group__count {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.docrow--venc {
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  gap: 12px;
+  padding: 10px 16px;
+  align-items: center;
+}
+
+.venc__main {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.venc__name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+  text-decoration: none;
+  /* O nome do documento é informação: ele quebra a linha em vez de sair
+     cortado em "CN…". */
+  overflow-wrap: anywhere;
+}
+
+.venc__name:hover {
+  text-decoration: underline;
+  text-decoration-color: rgba(19, 28, 35, 0.28);
+  text-underline-offset: 3px;
+}
+
+.venc__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+  min-width: 0;
+}
+
+.venc__meta i {
+  color: var(--muted-soft);
+  font-style: normal;
+}
+
+/* O defeito relatado na revisão anterior: "05/11/2026venceu há 21 dias", sem
+   folga nenhuma. Aqui a data e os dias ficam em duas linhas alinhadas à direita,
+   com respiro entre elas. */
+.venc__prazo {
+  display: grid;
+  justify-items: end;
+  gap: 1px;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.venc__prazo b {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.venc__selos {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  justify-content: flex-end;
+}
+
+.venc__tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.docrow--venc:hover {
+  background: var(--card-soft);
+}
+
+@media (max-width: 900px) {
+  /* No iPad de pé a linha vira duas: o documento em cima, o resto embaixo. */
+  .docrow--venc {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 7px;
+  }
+
+  .venc__selos {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+  }
+
+  .venc__tools {
+    grid-column: 1 / -1;
+    flex-wrap: wrap;
+  }
+}
+
+/* ==================== Painel — lista de empresas expansível (sem matriz) */
+/* No lugar da matriz empresa × requisito: a linha traz o resumo e abre no lugar,
+   mostrando os requisitos como etiquetas. Zero rolagem lateral — era o defeito
+   apontado ("ter o scroll lateral/horizontal é bem ruim"). */
+
+.validity-reqlist {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.validity-reqline {
+  border-top: 1px solid var(--line-soft);
+}
+
+.validity-reqline:first-child {
+  border-top: 0;
+}
+
+.validity-reqline__box {
+  display: block;
+}
+
+/* índice | empresa | selos | seta. Desde a rodada 4 a linha fechada **não** traz
+   o resumo de entregues: com o nome sozinho na coluna do meio, o cartão
+   inteiro é usado e os selos ficam longe do nome. (Antes a lista tinha teto de
+   880px e o resto do cartão ficava vazio.) */
+.validity-reqline__head {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto 18px;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 18px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.validity-reqline__head::-webkit-details-marker {
+  display: none;
+}
+
+@media (hover: hover) {
+  .validity-reqline__head:hover {
+    background: var(--card-soft);
+  }
+}
+
+.validity-reqline__head:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
+
+/* `display: contents` no desktop: nome e resumo sobem para a grade da linha como
+   colunas. Em tela estreita ele volta a ser um bloco (ver o @media). */
+.validity-reqline__copy {
+  display: contents;
+}
+
+.validity-reqline__name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* A confirmação de quantidade mora **dentro** da linha que expande, acima das
+   etiquetas: é o texto que fecha a conta do que se vê ali (atendidos de todos os
+   requisitos, quantos faltam, quantos documentos estão sem arquivo). Fechada, a
+   linha fica só com número, nome e selos. */
+.validity-reqline__resumo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0;
+  padding: 13px 18px 0 52px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.validity-reqline__resumo i {
+  font-style: normal;
+  color: var(--muted-soft);
+}
+
+.validity-reqline__selos {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  justify-content: flex-end;
+}
+
+.validity-reqline__go {
+  display: grid;
+  place-items: center;
+  color: var(--muted-soft);
+  transition: transform var(--t-fast) var(--ease);
+}
+
+.validity-reqline__box[open] .validity-reqline__go {
+  transform: rotate(90deg);
+  color: var(--blue);
+}
+
+.validity-reqline__box[open] .validity-reqline__head {
+  background: var(--card-soft);
+}
+
+/* Corpo da linha expansível do Painel. O invólucro existe para o abrir/fechar
+   animar a **altura de verdade** (`montarLinhasExpansivas`), e o `overflow`
+   impede o conteúdo de vazar durante a animação. */
+.validity-reqline__body {
+  overflow: hidden;
+}
+
+.validity-reqline__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  /* Respiro entre a linha e as etiquetas: antes elas ficavam grudadas nela. */
+  padding: 13px 18px 17px 52px;
+  list-style: none;
+}
+
+.validity-reqline__chip {
+  max-width: 100%;
+}
+
+/* O ponto antes do nome é o estado: cheio = tem o documento, tracejado = falta. */
+.validity-reqline__chip::before {
+  content: '';
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+}
+
+.validity-reqline__chip.is-ok {
+  color: var(--ok);
+}
+
+.validity-reqline__chip.is-ok::before {
+  background: var(--ok);
+  border-color: var(--ok);
+}
+
+.validity-reqline__chip.is-atencao {
+  color: var(--obs);
+}
+
+.validity-reqline__chip.is-atencao::before {
+  background: var(--obs);
+  border-color: var(--obs);
+}
+
+.validity-reqline__chip.is-alerta {
+  color: var(--nc);
+  border-color: rgba(163, 63, 44, 0.3);
+  background: var(--nc-soft);
+}
+
+.validity-reqline__chip.is-alerta::before {
+  background: var(--nc);
+  border-color: var(--nc);
+}
+
+.validity-reqline__chip.is-falta {
+  color: var(--muted-soft);
+  border-style: dashed;
+}
+
+.validity-reqline__chip.is-falta::before {
+  border-style: dashed;
+}
+
+.validity-reqline__vazio {
+  margin: 0 18px 12px 52px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.validity-reqline__ficha {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 18px 14px 52px;
+}
+
+@media (max-width: 820px) {
+  /* Tela estreita (iPad): empresa na primeira linha e os selos na linha de
+     baixo — a disposição que o usuário aprovou. O resumo de quantidade não
+     entra aqui: ele vive dentro da linha que expande, desde a rodada 4. */
+  .validity-reqline__head {
+    grid-template-columns: 22px minmax(0, 1fr) 18px;
+    row-gap: 6px;
+  }
+
+  .validity-reqline__copy {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .validity-reqline__selos {
+    grid-column: 2 / -1;
+    justify-content: flex-start;
+  }
+
+  /* A seta fica **presa na primeira linha**, na terceira coluna: os selos são
+     posicionados à mão e, sem isto, o posicionamento automático empurrava a seta
+     para uma terceira linha — sozinha e colada à esquerda (medido em 820px). */
+  .validity-reqline__go {
+    grid-column: 3;
+    grid-row: 1;
+  }
+
+  .validity-reqline__chips {
+    padding-left: 18px;
+  }
+
+  .validity-reqline__vazio,
+  .validity-reqline__ficha {
+    margin-left: 18px;
+  }
+
+  /* O resumo não tem margem (o recuo dele é o `padding`), então no estreito o
+     alinhamento com as etiquetas é só o `padding-left`. */
+  .validity-reqline__resumo {
+    padding-left: 18px;
+  }
+}
+
+/* ======================= Ajustes: duas colunas de cartões empilhados */
+/* Reusa `.settings`/`.settings__col` do Ajustes da verificação documental — a
+   tela de configuração tem a mesma estruturação nos dois ambientes; o que muda
+   é o conteúdo. O menu de seções que existia aqui foi removido, e com ele o
+   CSS `.ajustes*`: não há mais classe nova nenhuma para o Ajustes. */
+
+/* ============================ Ficha: catálogo à esquerda, documento à direita */
+/* Mesmo desenho da bancada documental (`.workspace` = 292px + 1fr). A fila
+   (`.queue`) vira o **seletor de requisitos**: mesma espinha, mas em botão —
+   aqui ela escolhe em vez de navegar. */
+
+button.queue__item {
+  appearance: none;
+  width: 100%;
+  border: 0;
+  border-top: 1px solid var(--line-soft);
+  border-left: 2px solid transparent;
+  background: none;
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+button.queue__item:first-child {
+  border-top: 0;
+}
+
+.queue__count.is-falta,
+.queue__status.is-falta {
+  color: var(--nc);
+}
+
+.queue__status {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.queue__foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--line-soft);
+  background: var(--card-soft);
+}
+
+.ficha-doc {
+  min-width: 0;
+}
+
+/* A prévia do arquivo vem **à mostra** no cartão — clicar para ver o óbvio era
+   trabalho a mais, e o "Ver prévia" ainda brigava com o "Ver arquivo". O botão
+   do rodapé é o "Ampliar", que abre a gaveta grande. */
+.validity-doc__arquivo {
+  margin-top: 12px;
+}
+
+.validity-doc__arquivo .preview-frame {
+  height: min(58dvh, 620px);
+  background: #fff;
+}
+
+.validity-doc__arquivo .preview-image {
+  max-height: min(58dvh, 620px);
+}
+
+.validity-doc__sem-arquivo {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 16px 18px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--r-md);
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.validity-doc__sem-arquivo p {
+  margin: 0;
+}
+
+@media (max-width: 1099px) {
+  .ficha-doc .validity-doc__actions .btn {
+    flex: 1 1 auto;
+  }
+}

@@ -88,4 +88,45 @@ export const api = {
   importState: (state) => request('POST', '/api/import', { state }),
   exportUrl: '/api/export',
   fileUrl: (stored, download = false) => `/files/${encodeURIComponent(stored)}${download ? '?download=1' : ''}`,
+
+  /* ------------------- módulo gestão de terceiros (controle de validade) --
+   * Rotas próprias, sob /api/validity. Nada do fluxo documental muda de
+   * significado. O ator continua vindo do X-SCAD-Actor de `configure`.
+   *
+   * `validityState` tem três leituras, todas na mesma rota:
+   *   sem nada            → só a lista de processos (com `stats`) + vocabulário;
+   *   com `processId`     → o processo, as empresas dele e os documentos;
+   *   com `companyId`     → o mesmo, focado na ficha de uma empresa.
+   * A revisão 1 lia o módulo inteiro de uma vez (endpoint global); a revisão 2
+   * lê por processo, porque cada empresa pertence a um processo. */
+  validityState: ({ processId = null, companyId = null } = {}) => {
+    const query = [];
+    if (processId) query.push(`processId=${encodeURIComponent(processId)}`);
+    if (companyId) query.push(`companyId=${encodeURIComponent(companyId)}`);
+    return request('GET', `/api/validity/state${query.length ? `?${query.join('&')}` : ''}`);
+  },
+  validityDoc: (id) => request('GET', `/api/validity/docs/${encodeURIComponent(id)}`),
+
+  validityAddProcess: (payload) => request('POST', '/api/validity/processes', payload),
+  validityUpdateProcess: (id, payload) =>
+    request('PATCH', `/api/validity/processes/${encodeURIComponent(id)}`, payload),
+  validityDeleteProcess: (id) => request('DELETE', `/api/validity/processes/${encodeURIComponent(id)}`),
+
+  validityAddRequirement: (payload) => request('POST', '/api/validity/requirements', payload),
+  validityUpdateRequirement: (id, payload) =>
+    request('PATCH', `/api/validity/requirements/${encodeURIComponent(id)}`, payload),
+  validityDeleteRequirement: (id) => request('DELETE', `/api/validity/requirements/${encodeURIComponent(id)}`),
+
+  validityAddCompany: (payload) => request('POST', '/api/validity/companies', payload),
+  validityUpdateCompany: (id, payload) => request('PATCH', `/api/validity/companies/${encodeURIComponent(id)}`, payload),
+  validityDeleteCompany: (id) => request('DELETE', `/api/validity/companies/${encodeURIComponent(id)}`),
+  validityCopyRequirements: (id, fromCompanyId) =>
+    request('POST', `/api/validity/companies/${encodeURIComponent(id)}/copy-requirements`, { fromCompanyId }),
+
+  validityAddDoc: (payload) => request('POST', '/api/validity/docs', payload),
+  validityUpdateDoc: (id, payload) => request('PATCH', `/api/validity/docs/${encodeURIComponent(id)}`, payload),
+  validityAttachFile: (id, payload) => request('POST', `/api/validity/docs/${encodeURIComponent(id)}/file`, payload),
+  validityCharge: (id) => request('POST', `/api/validity/docs/${encodeURIComponent(id)}/charge`),
+  validityRenew: (id, payload) => request('POST', `/api/validity/docs/${encodeURIComponent(id)}/renew`, payload),
+  validityDeleteDoc: (id) => request('DELETE', `/api/validity/docs/${encodeURIComponent(id)}`),
 };

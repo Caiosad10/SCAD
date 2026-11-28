@@ -24,7 +24,7 @@ const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 const DB_PATH = path.join(DATA_DIR, 'db.json');
 const PORT = Number(process.env.PORT || process.argv[2] || 4177);
 const HOST = process.env.HOST || '0.0.0.0';
-const VERSION = '2.3.1';
+const VERSION = '2.4.0';
 const MAX_BODY = 48 * 1024 * 1024;
 /* Estados base de check; processos "requirements" adicionam até 2 customizados. */
 
@@ -79,13 +79,23 @@ const uid = (prefix) => `${prefix}_${crypto.randomBytes(5).toString('hex')}`;
 
 const SERGIO_ID = 'usr_sergio';
 const DIOGENES_ID = 'usr_diogenes';
+const TERCEIROS_ID = 'usr_terceiros';
 
+/**
+ * O perfil decide em que ambiente a pessoa entra (`area`). Sergio e Diogenes
+ * continuam no fluxo documental; a Gestão de Terceiros tem o perfil dele, e é
+ * isso — não um seletor na tela — que abre a área do módulo.
+ */
 function defaultProfiles() {
   return [
-    { id: SERGIO_ID, name: 'Sergio', role: 'analyst', createdAt: now() },
-    { id: DIOGENES_ID, name: 'Diogenes', role: 'reviewer', createdAt: now() },
+    { id: SERGIO_ID, name: 'Sergio', role: 'analyst', area: 'sgq', createdAt: now() },
+    { id: DIOGENES_ID, name: 'Diogenes', role: 'reviewer', area: 'sgq', createdAt: now() },
+    { id: TERCEIROS_ID, name: 'Gestão de Terceiros', role: 'analyst', area: 'terceiros', createdAt: now() },
   ];
 }
+
+/** Qualquer perfil antigo, sem o campo, é do fluxo documental. */
+const profileArea = (profile) => (profile?.area === 'terceiros' ? 'terceiros' : 'sgq');
 
 function emptyState() {
   return {
@@ -101,6 +111,9 @@ function emptyState() {
     checks: [],
     meta: { lastDocByProcess: {}, lastCheckId: null },
     activity: [],
+    /* Módulo Gestão de Terceiros (controle de validade). Aditivo: o fluxo
+       documental nunca lê esta chave, e ela pode ficar vazia sem efeito. */
+    validity: emptyValidity(),
   };
 }
 
@@ -204,7 +217,16 @@ function correctionVersion(doc) {
 function normalizeState(input) {
   const base = emptyState();
   const s = input && typeof input === 'object' ? input : {};
-  const profiles = array(s.profiles).length ? s.profiles : base.profiles;
+  /* Perfis gravados ganham `area` e os perfis padrão que faltarem são
+     acrescentados: é assim que o perfil da Gestão de Terceiros passa a
+     existir sem apagar nem reescrever os que já estão em uso. */
+  const profiles = (array(s.profiles).length ? array(s.profiles) : base.profiles).map((profile) => ({
+    ...profile,
+    area: profileArea(profile),
+  }));
+  for (const padrao of base.profiles) {
+    if (!profiles.some((profile) => profile.id === padrao.id)) profiles.push(padrao);
+  }
   const processes = array(s.processes).map((process) => ({
     ...process,
     flow: process.flow === 'requirements' ? 'requirements' : 'documents',
@@ -240,6 +262,7 @@ function normalizeState(input) {
       lastCheckId: meta.lastCheckId || null,
     },
     activity: array(s.activity).slice(0, 300),
+    validity: normalizeValidity(s.validity),
   };
 }
 
@@ -730,6 +753,517 @@ function scopedState(processId) {
 
 function sendState(res, processId, extra = {}) {
   return sendJson(res, 200, { rev: state.rev, state: scopedState(processId), ...extra });
+}
+
+/* ---------------------------------------------------- gestão de terceiros */
+
+/**
+ * Módulo de controle de validade (Gestão de Terceiros).
+ *
+ * Mora na mesma db.json, em `state.validity`, com rotas próprias. Nada aqui é
+ * lido pelo fluxo documental (coleções → processos → verificações): se este
+ * módulo falhar, a análise continua funcionando. O que ele acrescenta é o que
+ * não existia em lugar nenhum do SCAD: datas, faixas de vencimento, descarte
+ * previsto e trilha de renovação.
+ */
+
+const DIA_MS = 24 * 60 * 60 * 1000;
+/** Régua de vencimento padrão — a mesma que o app em uso já trazia. */
+const VALIDITY_LIMITES = { emergencia: 30, urgencia: 60, atencao: 90 };
+const VALIDITY_FAIXAS = ['vencido', 'emergencia', 'urgencia', 'atencao', 'regular', 'sem_vencimento'];
+
+/**
+ * Cada processo tem a sua régua de alerta (o setor pode querer 45/75/105).
+ * Os limites são normalizados e mantidos em ordem crescente: sem isso as
+ * faixas se sobrepõem e a contagem passa a mentir.
+ */
+function normalizeLimites(input) {
+  const l = input && typeof input === 'object' ? input : {};
+  const inteiro = (valor, padrao) => {
+    const n = Math.round(Number(valor));
+    return Number.isFinite(n) && n >= 1 && n <= 3650 ? n : padrao;
+  };
+  const emergencia = inteiro(l.emergencia, VALIDITY_LIMITES.emergencia);
+  const urgencia = Math.max(inteiro(l.urgencia, VALIDITY_LIMITES.urgencia), emergencia);
+  const atencao = Math.max(inteiro(l.atencao, VALIDITY_LIMITES.atencao), urgencia);
+  return { emergencia, urgencia, atencao };
+}
+
+/** Régua do processo a que a empresa pertence (a padrão, se não houver). */
+function limitesDaEmpresa(companyId) {
+  const v = validity();
+  const company = v.companies.find((item) => item.id === companyId);
+  const processo = company ? v.processes.find((item) => item.id === company.processId) : null;
+  return processo?.limites || VALIDITY_LIMITES;
+}
+
+function emptyValidity() {
+  return { schemaVersion: 2, requirements: [], processes: [], companies: [], docs: [] };
+}
+
+/** Acesso defensivo: estado vindo de backup antigo pode não ter a chave. */
+function validity() {
+  if (!state.validity || typeof state.validity !== 'object') state.validity = emptyValidity();
+  const v = state.validity;
+  v.requirements = array(v.requirements);
+  v.companies = array(v.companies);
+  v.docs = array(v.docs);
+  return v;
+}
+
+function isoHoje() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/** Aceita aaaa-mm-dd (o formato que fica gravado) e devolve null se não for data. */
+function isoDate(value) {
+  const raw = typeof value === 'string' ? value.trim() : '';
+  return /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : null;
+}
+
+/** Aceita dd/mm/aaaa na digitação e converte. */
+function isoDeBr(value) {
+  const raw = typeof value === 'string' ? value.trim() : '';
+  const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(raw);
+  return m ? `${m[3]}-${m[2]}-${m[1]}` : null;
+}
+
+function dataDigitada(value, campo) {
+  if (value == null || value === '') return null;
+  const iso = isoDate(value) || isoDeBr(value);
+  if (!iso) throw new HttpError(400, `Data inválida em ${campo}: use dd/mm/aaaa.`);
+  return iso;
+}
+
+/** Prazo em meses (1 a 1200). Zero/negativo/nulo significam "sem prazo". */
+function meses(value) {
+  if (value == null || value === '') return null;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.min(Math.round(n), 1200);
+}
+
+/** Prazo em dias (1 a 3650) — periodicidade diária, semanal e quinzenal. */
+function dias(value) {
+  if (value == null || value === '') return null;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.min(Math.round(n), 3650);
+}
+
+/** Soma meses mantendo o dia quando ele existe no mês de destino. */
+function addMonths(dateStr, count) {
+  const base = new Date(`${dateStr}T00:00:00`);
+  if (Number.isNaN(base.getTime())) return null;
+  const dia = base.getDate();
+  const alvo = new Date(base.getFullYear(), base.getMonth() + Number(count), 1);
+  const ultimoDia = new Date(alvo.getFullYear(), alvo.getMonth() + 1, 0).getDate();
+  alvo.setDate(Math.min(dia, ultimoDia));
+  return `${alvo.getFullYear()}-${String(alvo.getMonth() + 1).padStart(2, '0')}-${String(alvo.getDate()).padStart(2, '0')}`;
+}
+
+/** Dias inteiros entre hoje e a data (negativo = já passou). */
+function diasAte(dateStr) {
+  const alvo = isoDate(dateStr);
+  if (!alvo) return null;
+  const hoje = new Date();
+  const base = new Date(hoje.getFullYear(), hoje.getMonth(), hoje.getDate());
+  const fim = new Date(`${alvo}T00:00:00`);
+  if (Number.isNaN(fim.getTime())) return null;
+  return Math.round((fim - base) / DIA_MS);
+}
+
+function faixaDe(dias, limites = VALIDITY_LIMITES) {
+  if (dias === null) return 'sem_vencimento';
+  if (dias < 0) return 'vencido';
+  if (dias <= limites.emergencia) return 'emergencia';
+  if (dias <= limites.urgencia) return 'urgencia';
+  if (dias <= limites.atencao) return 'atencao';
+  return 'regular';
+}
+
+function normalizeValidityFile(source) {
+  if (!source || typeof source !== 'object') return null;
+  if (typeof source.stored !== 'string' || !source.stored) return null;
+  return {
+    stored: source.stored,
+    name: String(source.name || 'arquivo').slice(0, 220),
+    mime: typeof source.mime === 'string' ? source.mime : '',
+    size: Number(source.size) || 0,
+    addedAt: source.addedAt || null,
+    by: source.by || null,
+    byName: source.byName || null,
+  };
+}
+
+function normalizeValidity(input) {
+  const base = emptyValidity();
+  const v = input && typeof input === 'object' ? input : {};
+  const requirements = array(v.requirements)
+    .map((item, index) => ({
+      id: typeof item.id === 'string' && item.id ? item.id : uid('req'),
+      label: String(item.label || '').trim().slice(0, 160),
+      hint: String(item.hint || '').slice(0, 400),
+      validityMonths: meses(item.validityMonths),
+      validityDays: dias(item.validityDays),
+      retentionMonths: meses(item.retentionMonths),
+      order: Number.isFinite(Number(item.order)) ? Number(item.order) : index,
+      createdAt: item.createdAt || now(),
+    }))
+    .filter((item) => item.label.length >= 2);
+  const idsRequisito = new Set(requirements.map((item) => item.id));
+  let processes = array(v.processes)
+    .map((item) => ({
+      id: typeof item.id === 'string' && item.id ? item.id : uid('vpr'),
+      kind: 'validade',
+      name: String(item.name || '').trim().slice(0, 160),
+      description: String(item.description || '').slice(0, 1000),
+      limites: normalizeLimites(item.limites),
+      createdAt: item.createdAt || now(),
+      updatedAt: item.updatedAt || item.createdAt || now(),
+    }))
+    .filter((item) => item.name.length >= 2);
+  /* Dados da revisão 1: as empresas existiam sem processo. Em vez de
+     descartá-las, nasce um processo que as adota — migração que não perde nada. */
+  if (!processes.length && array(v.companies).length) {
+    processes = [
+      {
+        id: uid('vpr'),
+        kind: 'validade',
+        name: 'Controle de Validade',
+        description: 'Processo criado ao migrar as empresas que existiam sem processo.',
+        createdAt: now(),
+        updatedAt: now(),
+      },
+    ];
+  }
+  const processosValidos = new Set(processes.map((item) => item.id));
+  const processoPadrao = processes[0]?.id || null;
+  const companies = array(v.companies)
+    .map((item) => ({
+      id: typeof item.id === 'string' && item.id ? item.id : uid('emp'),
+      name: String(item.name || '').trim().slice(0, 160),
+      cnpj: String(item.cnpj || '').slice(0, 24),
+      contactName: String(item.contactName || '').slice(0, 120),
+      contactEmail: String(item.contactEmail || '').slice(0, 160),
+      notes: String(item.notes || '').slice(0, 1000),
+      processId: processosValidos.has(String(item.processId)) ? String(item.processId) : processoPadrao,
+      requirementIds: array(item.requirementIds)
+        .map(String)
+        .filter((id) => idsRequisito.has(id)),
+      createdAt: item.createdAt || now(),
+      updatedAt: item.updatedAt || item.createdAt || now(),
+    }))
+    .filter((item) => item.name.length >= 2);
+  const idsEmpresa = new Set(companies.map((item) => item.id));
+  const docs = array(v.docs)
+    .map((item) => ({
+      id: typeof item.id === 'string' && item.id ? item.id : uid('vdc'),
+      companyId: String(item.companyId || ''),
+      requirementId: idsRequisito.has(String(item.requirementId)) ? String(item.requirementId) : null,
+      name: String(item.name || '').trim().slice(0, 220),
+      responsible: String(item.responsible || '').slice(0, 120),
+      file: normalizeValidityFile(item.file),
+      hasValidity: item.hasValidity !== false,
+      validade: isoDate(item.validade),
+      atualizacaoMeses: meses(item.atualizacaoMeses),
+      atualizacaoDias: dias(item.atualizacaoDias),
+      retencaoMeses: meses(item.retencaoMeses),
+      statusRenovacao: item.statusRenovacao === 'em_cobranca' ? 'em_cobranca' : 'vigente',
+      cobradoEm: item.cobradoEm || null,
+      charges: array(item.charges).slice(0, 60).map((charge) => ({
+        at: charge.at || null,
+        by: charge.by || null,
+        byName: charge.byName || null,
+        to: String(charge.to || '').slice(0, 200),
+        subject: String(charge.subject || '').slice(0, 200),
+      })),
+      events: array(item.events).slice(0, 200).map((evento) => ({
+        at: evento.at || null,
+        by: evento.by || null,
+        byName: evento.byName || null,
+        type: String(evento.type || 'edicao').slice(0, 40),
+        campo: evento.campo ? String(evento.campo).slice(0, 40) : null,
+        de: evento.de == null ? null : String(evento.de).slice(0, 220),
+        para: evento.para == null ? null : String(evento.para).slice(0, 220),
+        note: evento.note ? String(evento.note).slice(0, 400) : null,
+      })),
+      createdAt: item.createdAt || now(),
+      updatedAt: item.updatedAt || item.createdAt || now(),
+    }))
+    .filter((item) => item.name.length >= 2 && idsEmpresa.has(item.companyId));
+  return { ...base, schemaVersion: 2, requirements, processes, companies, docs };
+}
+
+/** Campos derivados — nunca gravados, sempre calculados na leitura. */
+function decorarValidityDoc(doc, { completo = false, limites = null } = {}) {
+  const faltam = doc.hasValidity ? diasAte(doc.validade) : null;
+  const regua = limites || limitesDaEmpresa(doc.companyId);
+  const faixa = doc.hasValidity ? faixaDe(faltam, regua) : 'sem_vencimento';
+  const descarteEm = doc.validade && doc.retencaoMeses ? addMonths(doc.validade, doc.retencaoMeses) : null;
+  const descarteDias = descarteEm ? diasAte(descarteEm) : null;
+  const saida = {
+    ...doc,
+    diasRestantes: faltam,
+    faixa,
+    // `emCobranca` é **atributo**, não faixa (rodada 6). Antes existia um campo
+    // `status` que trocava a faixa por "em cobrança" quando havia cobrança
+    // registrada, e as telas liam esse campo no lugar da faixa: um contrato
+    // vencido e cobrado saía de "Vencido" e entrava em "Em cobrança", deixando o
+    // contador de vencidos em 0 enquanto o documento estava vencido. A faixa
+    // (dias) é o único eixo; a cobrança é selo.
+    emCobranca: doc.statusRenovacao === 'em_cobranca',
+    pendenteAnexo: !doc.file,
+    descarteEm,
+    descarteVencido: descarteDias !== null && descarteDias < 0,
+    cobrancas: doc.charges.length,
+  };
+  if (!completo) {
+    delete saida.events;
+    delete saida.charges;
+  }
+  return saida;
+}
+
+/**
+ * Valor "não informado" no cadastro de documento: ausente, nulo ou vazio.
+ *
+ * Rodada 6: a checagem era só `!== undefined`, então o `null` que o formulário
+ * manda quando o campo está em branco derrubava o padrão do requisito — o
+ * cadastro conhecia a periodicidade e não a entregava. (`atualizacaoDias` não é
+ * enviado pelo formulário, e por isso esse fallback sempre funcionou: o mesmo
+ * campo com dois comportamentos opostos.)
+ */
+const naoInformado = (value) => value === undefined || value === null || value === '';
+
+/** Periodicidade padrão do requisito, para o documento herdar no cadastro. */
+function padraoDoRequisito(requirementId) {
+  const req = validity().requirements.find((item) => item.id === requirementId) || null;
+  return {
+    atualizacaoMeses: req?.validityMonths || null,
+    atualizacaoDias: req?.validityDays || null,
+    retencaoMeses: req?.retentionMonths || null,
+  };
+}
+
+/** Quantos documentos faltam por requisito, quantos anexos pendentes. */
+function validityStatsEmpresa(company, docs) {
+  const meus = docs.filter((doc) => doc.companyId === company.id);
+  const faixas = { vencido: 0, emergencia: 0, urgencia: 0, atencao: 0, regular: 0, sem_vencimento: 0 };
+  // Uma contagem, um eixo: a faixa manda. "Em cobrança" é contado à parte.
+  for (const doc of meus) faixas[doc.faixa] = (faixas[doc.faixa] || 0) + 1;
+  const emCobranca = meus.filter((doc) => doc.emCobranca).length;
+  const usados = new Set(meus.map((doc) => doc.requirementId).filter(Boolean));
+  const faltando = company.requirementIds.filter((id) => !usados.has(id));
+  const pendentesAnexo = meus.filter((doc) => doc.pendenteAnexo).length;
+  const criticos = faixas.vencido + faixas.emergencia + faixas.urgencia;
+  return {
+    docs: meus.length,
+    faixas,
+    emCobranca,
+    faltando: faltando.length,
+    faltandoIds: faltando,
+    pendentesAnexo,
+    criticos,
+    pendencias: faltando.length + pendentesAnexo,
+  };
+}
+
+/** Resumo de um processo: quantas empresas, quantos documentos e o que aperta. */
+function validityStatsProcesso(processo, companies, docs) {
+  const empresas = companies.filter((company) => company.processId === processo.id);
+  const ids = new Set(empresas.map((company) => company.id));
+  const meus = docs.filter((doc) => ids.has(doc.companyId));
+  return {
+    companies: empresas.length,
+    docs: meus.length,
+    criticos: meus.filter((doc) => ['vencido', 'emergencia', 'urgencia'].includes(doc.faixa)).length,
+    emCobranca: meus.filter((doc) => doc.emCobranca).length,
+    pendencias: empresas.reduce((total, company) => total + validityStatsEmpresa(company, meus).pendencias, 0),
+  };
+}
+
+/**
+ * Payload do módulo. Sem `processId` devolve só a lista de processos (leve);
+ * com `processId` devolve o processo inteiro; com `companyId` também, foca a
+ * ficha de uma empresa. O fluxo documental nunca chama isto.
+ */
+function validityState(processId = null, companyId = null) {
+  const v = validity();
+  const todos = v.docs.map((doc) => decorarValidityDoc(doc));
+  const processes = v.processes.map((processo) => ({
+    ...processo,
+    stats: validityStatsProcesso(processo, v.companies, todos),
+  }));
+  const requirements = v.requirements.slice().sort((a, b) => a.order - b.order);
+  const base = {
+    schemaVersion: 2,
+    rev: state.rev,
+    hoje: isoHoje(),
+    requirements,
+    processes,
+    process: null,
+    company: null,
+    companies: [],
+    docs: [],
+    counts: {
+      processes: processes.length,
+      companies: 0,
+      docs: 0,
+      requisitos: requirements.length,
+      vencido: 0,
+      emergencia: 0,
+      urgencia: 0,
+      atencao: 0,
+      regular: 0,
+      sem_vencimento: 0,
+      emCobranca: 0,
+      pendentes: 0,
+    },
+    criticos: [],
+  };
+  const processo = processId ? processes.find((item) => item.id === processId) || null : null;
+  if (!processo) return base;
+
+  const idsEmpresas = new Set(
+    v.companies.filter((company) => company.processId === processo.id).map((company) => company.id)
+  );
+  const doProcesso = todos.filter((doc) => idsEmpresas.has(doc.companyId));
+  const companies = v.companies
+    .filter((company) => idsEmpresas.has(company.id))
+    .map((company) => ({ ...company, stats: validityStatsEmpresa(company, doProcesso) }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+  const empresa = companyId ? companies.find((company) => company.id === companyId) || null : null;
+  const docs = empresa ? doProcesso.filter((doc) => doc.companyId === empresa.id) : doProcesso;
+
+  const porFaixa = { vencido: 0, emergencia: 0, urgencia: 0, atencao: 0, regular: 0, sem_vencimento: 0 };
+  for (const doc of doProcesso) porFaixa[doc.faixa] = (porFaixa[doc.faixa] || 0) + 1;
+  const emCobranca = doProcesso.filter((doc) => doc.emCobranca).length;
+
+  const nomeDaEmpresa = new Map(companies.map((company) => [company.id, company.name]));
+  // "Crítico" tem **uma** regra (rodada 6): vencido + emergência + urgência — a
+  // mesma do card do processo e do `stats.criticos` por empresa. Antes a lista
+  // usava outro critério (tudo que não fosse regular/sem vencimento, incluindo
+  // atenção) e os números não batiam entre a tela e a fonte.
+  const criticos = doProcesso
+    .filter((doc) => ['vencido', 'emergencia', 'urgencia'].includes(doc.faixa))
+    .sort((a, b) => {
+      const da = a.diasRestantes === null ? 99999 : a.diasRestantes;
+      const db = b.diasRestantes === null ? 99999 : b.diasRestantes;
+      if (da !== db) return da - db;
+      return a.name.localeCompare(b.name, 'pt-BR');
+    })
+    .slice(0, 100)
+    .map((doc) => ({ ...doc, companyName: nomeDaEmpresa.get(doc.companyId) || '' }));
+
+  return {
+    ...base,
+    process: processo,
+    company: empresa,
+    companies,
+    docs,
+    counts: {
+      ...base.counts,
+      companies: companies.length,
+      docs: doProcesso.length,
+      ...porFaixa,
+      emCobranca,
+      pendentes: companies.reduce((total, company) => total + company.stats.pendencias, 0),
+    },
+    criticos,
+  };
+}
+
+function requireValidityCompany(id) {
+  const company = validity().companies.find((item) => item.id === id);
+  if (!company) throw new HttpError(404, 'Empresa não encontrada.');
+  return company;
+}
+
+function requireValidityDoc(id) {
+  const doc = validity().docs.find((item) => item.id === id);
+  if (!doc) throw new HttpError(404, 'Documento não encontrado.');
+  return doc;
+}
+
+function requireValidityProcess(id) {
+  const processo = validity().processes.find((item) => item.id === id);
+  if (!processo) throw new HttpError(404, 'Processo não encontrado.');
+  return processo;
+}
+
+/** O processo a que uma empresa pertence — usado para devolver o estado certo. */
+function processoDaEmpresa(companyId) {
+  return validity().companies.find((item) => item.id === companyId)?.processId || null;
+}
+
+/** Toda mudança de campo relevante deixa rastro na trilha do documento. */
+function registrarEvento(doc, actor, type, campos = {}) {
+  doc.events.unshift({
+    at: now(),
+    by: actor?.id || null,
+    byName: actor?.name || null,
+    type,
+    campo: campos.campo || null,
+    de: campos.de == null ? null : String(campos.de),
+    para: campos.para == null ? null : String(campos.para),
+    note: campos.note || null,
+  });
+  doc.events = doc.events.slice(0, 200);
+}
+
+/** Grava o arquivo enviado em data/files e devolve a referência. */
+async function gravarArquivoValidity(body, actor) {
+  const name = text(body.name, 220, 'nome do arquivo');
+  if (typeof body.data !== 'string' || !body.data) throw new HttpError(400, 'Conteúdo do arquivo ausente.');
+  let buffer;
+  try {
+    buffer = Buffer.from(body.data, 'base64');
+  } catch {
+    throw new HttpError(400, 'Não foi possível ler o arquivo enviado.');
+  }
+  if (!buffer.length) throw new HttpError(400, 'Arquivo vazio.');
+  const ext = (name.includes('.') ? name.split('.').pop() : '').toLowerCase().replace(/[^.a-z0-9]/g, '').slice(0, 10);
+  const stored = `${uid('vdc')}${ext ? `.${ext}` : '.bin'}`;
+  try {
+    await fs.writeFile(path.join(FILES_DIR, stored), buffer);
+  } catch (err) {
+    throw new HttpError(500, `Não foi possível gravar o arquivo: ${err.message}`);
+  }
+  return {
+    stored,
+    name,
+    mime: FILE_MIME[ext] || 'application/octet-stream',
+    size: buffer.length,
+    addedAt: now(),
+    by: actor?.id || null,
+    byName: actor?.name || null,
+  };
+}
+
+/** Texto padronizado da cobrança (o envio é do cliente, por mailto). */
+function validityCobranca(company, docs) {
+  const lista = docs
+    .map((doc) => {
+      const vence = doc.validade ? doc.validade.split('-').reverse().join('/') : 'sem validade informada';
+      return `- ${doc.name} — vence em ${vence}`;
+    })
+    .join('\n');
+  const subject = `Solicitação de documentação atualizada — ${company.name}`;
+  const body = [
+    `Prezados,`,
+    ``,
+    `Solicitamos o envio da documentação atualizada abaixo, referente à ${company.name}:`,
+    ``,
+    lista,
+    ``,
+    `Pedimos a gentileza de encaminhar os documentos renovados para que possamos regularizar o controle.`,
+    ``,
+    `Atenciosamente,`,
+    `Gestão de Terceiros — CITRA`,
+  ].join('\n');
+  return { to: company.contactEmail || '', subject, body };
 }
 
 /* ------------------------------------------------------------------ API */
@@ -1701,6 +2235,431 @@ async function handleApi(req, res, pathname, url) {
     });
   }
 
+  /* ---------------------------------------- módulo gestão de terceiros */
+
+  if (pathname === '/api/validity/state' && method === 'GET') {
+    return sendJson(
+      res,
+      200,
+      validityState(url.searchParams.get('processId') || null, url.searchParams.get('companyId') || null)
+    );
+  }
+
+  if (pathname === '/api/validity/processes' && method === 'POST') {
+    const body = await readJson(req);
+    const name = text(body.name, 160, 'nome do processo');
+    const result = await mutate(() => {
+      const v = validity();
+      if (v.processes.some((item) => item.name.toLowerCase() === name.toLowerCase())) {
+        throw new HttpError(409, 'Já existe um processo com esse nome.');
+      }
+      const processo = {
+        id: uid('vpr'),
+        kind: 'validade',
+        name,
+        description: optionalText(body.description, 1000, 'descrição'),
+        limites: normalizeLimites(body.limites),
+        createdAt: now(),
+        updatedAt: now(),
+      };
+      v.processes.push(processo);
+      log(`Processo de validade criado: ${name}`, { processId: null });
+      return { rev: state.rev, state: validityState(processo.id), process: processo };
+    });
+    return sendJson(res, 201, result);
+  }
+
+  const validityProcessMatch = pathname.match(/^\/api\/validity\/processes\/([^/]+)$/);
+  if (validityProcessMatch) {
+    const id = decodeURIComponent(validityProcessMatch[1]);
+    if (method === 'PATCH') {
+      const body = await readJson(req);
+      const result = await mutate(() => {
+        const v = validity();
+        const processo = requireValidityProcess(id);
+        if (body.name != null) {
+          const name = text(body.name, 160, 'nome do processo');
+          if (v.processes.some((item) => item.id !== id && item.name.toLowerCase() === name.toLowerCase())) {
+            throw new HttpError(409, 'Já existe um processo com esse nome.');
+          }
+          processo.name = name;
+        }
+        if (body.description != null) processo.description = optionalText(body.description, 1000, 'descrição');
+        if (body.limites != null) processo.limites = normalizeLimites(body.limites);
+        processo.updatedAt = now();
+        return { rev: state.rev, state: validityState(id), process: processo };
+      });
+      return sendJson(res, 200, result);
+    }
+    if (method === 'DELETE') {
+      const arquivos = [];
+      const result = await mutate(() => {
+        const v = validity();
+        requireValidityProcess(id);
+        const ids = new Set(v.companies.filter((item) => item.processId === id).map((item) => item.id));
+        for (const doc of v.docs.filter((item) => ids.has(item.companyId))) {
+          if (doc.file?.stored) arquivos.push(doc.file.stored);
+        }
+        v.docs = v.docs.filter((doc) => !ids.has(doc.companyId));
+        v.companies = v.companies.filter((company) => company.processId !== id);
+        v.processes = v.processes.filter((item) => item.id !== id);
+        return { rev: state.rev, state: validityState(null) };
+      });
+      for (const stored of arquivos) {
+        fs.rm(path.join(FILES_DIR, stored), { force: true }).catch(() => {});
+      }
+      return sendJson(res, 200, result);
+    }
+  }
+
+  if (pathname === '/api/validity/requirements' && method === 'POST') {
+    const body = await readJson(req);
+    const label = text(body.label, 160, 'requisito');
+    const result = await mutate(() => {
+      const v = validity();
+      if (v.requirements.some((item) => item.label.toLowerCase() === label.toLowerCase())) {
+        throw new HttpError(409, 'Já existe um requisito com esse nome.');
+      }
+      const requirement = {
+        id: uid('req'),
+        label,
+        hint: optionalText(body.hint, 400, 'orientação'),
+        validityMonths: meses(body.validityMonths),
+        validityDays: dias(body.validityDays),
+        retentionMonths: meses(body.retentionMonths),
+        order: v.requirements.length,
+        createdAt: now(),
+      };
+      v.requirements.push(requirement);
+      return { rev: state.rev, state: validityState(null), requirement };
+    });
+    return sendJson(res, 201, result);
+  }
+
+  const validityRequirementMatch = pathname.match(/^\/api\/validity\/requirements\/([^/]+)$/);
+  if (validityRequirementMatch) {
+    const id = decodeURIComponent(validityRequirementMatch[1]);
+    if (method === 'PATCH') {
+      const body = await readJson(req);
+      const result = await mutate(() => {
+        const requirement = validity().requirements.find((item) => item.id === id);
+        if (!requirement) throw new HttpError(404, 'Requisito não encontrado.');
+        if (body.label != null) requirement.label = text(body.label, 160, 'requisito');
+        if (body.hint != null) requirement.hint = optionalText(body.hint, 400, 'orientação');
+        if (body.validityMonths !== undefined) requirement.validityMonths = meses(body.validityMonths);
+        if (body.validityDays !== undefined) requirement.validityDays = dias(body.validityDays);
+        if (body.retentionMonths !== undefined) requirement.retentionMonths = meses(body.retentionMonths);
+        return { rev: state.rev, state: validityState(null), requirement };
+      });
+      return sendJson(res, 200, result);
+    }
+    if (method === 'DELETE') {
+      const result = await mutate(() => {
+        const v = validity();
+        if (!v.requirements.some((item) => item.id === id)) throw new HttpError(404, 'Requisito não encontrado.');
+        const emUso =
+          v.companies.some((company) => company.requirementIds.includes(id)) ||
+          v.docs.some((doc) => doc.requirementId === id);
+        if (emUso) {
+          throw new HttpError(409, 'Este requisito está em uso por empresas ou documentos. Remova dos dois antes de excluir.');
+        }
+        v.requirements = v.requirements.filter((item) => item.id !== id);
+        return { rev: state.rev, state: validityState(null) };
+      });
+      return sendJson(res, 200, result);
+    }
+  }
+
+  if (pathname === '/api/validity/companies' && method === 'POST') {
+    const body = await readJson(req);
+    const name = text(body.name, 160, 'nome da empresa');
+    const processId = requireValidityProcess(String(body.processId || '')).id;
+    const result = await mutate(() => {
+      const v = validity();
+      if (v.companies.some((company) => company.processId === processId && company.name.toLowerCase() === name.toLowerCase())) {
+        throw new HttpError(409, 'Já existe uma empresa com esse nome neste processo.');
+      }
+      const validos = new Set(v.requirements.map((item) => item.id));
+      const company = {
+        id: uid('emp'),
+        processId,
+        name,
+        cnpj: optionalText(body.cnpj, 24, 'CNPJ'),
+        contactName: optionalText(body.contactName, 120, 'contato'),
+        contactEmail: optionalText(body.contactEmail, 160, 'e-mail de contato'),
+        notes: optionalText(body.notes, 1000, 'observações'),
+        requirementIds: array(body.requirementIds).map(String).filter((id) => validos.has(id)),
+        createdAt: now(),
+        updatedAt: now(),
+      };
+      v.companies.push(company);
+      log(`Empresa cadastrada na gestão de terceiros: ${name}`, { processId: null });
+      return { rev: state.rev, state: validityState(processId, company.id), company };
+    });
+    return sendJson(res, 201, result);
+  }
+
+  const validityCompanyCopyMatch = pathname.match(/^\/api\/validity\/companies\/([^/]+)\/copy-requirements$/);
+  if (validityCompanyCopyMatch && method === 'POST') {
+    const id = decodeURIComponent(validityCompanyCopyMatch[1]);
+    const body = await readJson(req);
+    const result = await mutate(() => {
+      const company = requireValidityCompany(id);
+      const origem = requireValidityCompany(String(body.fromCompanyId || ''));
+      company.requirementIds = array(origem.requirementIds).map(String);
+      company.updatedAt = now();
+      return { rev: state.rev, state: validityState(company.processId, company.id), company };
+    });
+    return sendJson(res, 200, result);
+  }
+
+  const validityCompanyMatch = pathname.match(/^\/api\/validity\/companies\/([^/]+)$/);
+  if (validityCompanyMatch) {
+    const id = decodeURIComponent(validityCompanyMatch[1]);
+    if (method === 'PATCH') {
+      const body = await readJson(req);
+      const result = await mutate(() => {
+        const v = validity();
+        const company = requireValidityCompany(id);
+        if (body.name != null) {
+          const name = text(body.name, 160, 'nome da empresa');
+          if (
+            v.companies.some(
+              (item) =>
+                item.id !== id &&
+                item.processId === company.processId &&
+                item.name.toLowerCase() === name.toLowerCase()
+            )
+          ) {
+            throw new HttpError(409, 'Já existe uma empresa com esse nome neste processo.');
+          }
+          company.name = name;
+        }
+        if (body.cnpj != null) company.cnpj = optionalText(body.cnpj, 24, 'CNPJ');
+        if (body.contactName != null) company.contactName = optionalText(body.contactName, 120, 'contato');
+        if (body.contactEmail != null) company.contactEmail = optionalText(body.contactEmail, 160, 'e-mail de contato');
+        if (body.notes != null) company.notes = optionalText(body.notes, 1000, 'observações');
+        if (body.requirementIds != null) {
+          const validos = new Set(v.requirements.map((item) => item.id));
+          company.requirementIds = array(body.requirementIds).map(String).filter((rid) => validos.has(rid));
+        }
+        company.updatedAt = now();
+        return { rev: state.rev, state: validityState(company.processId, company.id), company };
+      });
+      return sendJson(res, 200, result);
+    }
+    if (method === 'DELETE') {
+      const arquivos = [];
+      const result = await mutate(() => {
+        const v = validity();
+        const empresa = requireValidityCompany(id);
+        const processo = empresa.processId;
+        for (const doc of v.docs.filter((item) => item.companyId === id)) {
+          if (doc.file?.stored) arquivos.push(doc.file.stored);
+        }
+        v.docs = v.docs.filter((doc) => doc.companyId !== id);
+        v.companies = v.companies.filter((company) => company.id !== id);
+        return { rev: state.rev, state: validityState(processo) };
+      });
+      for (const stored of arquivos) {
+        fs.rm(path.join(FILES_DIR, stored), { force: true }).catch(() => {});
+      }
+      return sendJson(res, 200, result);
+    }
+  }
+
+  if (pathname === '/api/validity/docs' && method === 'POST') {
+    const body = await readJson(req);
+    const actor = actorFrom(req);
+    const company = requireValidityCompany(String(body.companyId || ''));
+    const name = text(body.name, 220, 'nome do documento');
+    const requirementId =
+      body.requirementId && validity().requirements.some((item) => item.id === body.requirementId)
+        ? String(body.requirementId)
+        : null;
+    // Periodicidade que o documento herda do requisito quando o campo vem em
+    // branco (rodada 6) — antes esse padrão era engolido pelo `null` do form.
+    const padrao = padraoDoRequisito(requirementId);
+    const doc = {
+      id: uid('vdc'),
+      companyId: company.id,
+      requirementId,
+      name,
+      responsible: optionalText(body.responsible, 120, 'responsável'),
+      file: null,
+      hasValidity: body.hasValidity !== false,
+      validade: dataDigitada(body.validade, 'validade'),
+      atualizacaoMeses: naoInformado(body.atualizacaoMeses) ? padrao.atualizacaoMeses : meses(body.atualizacaoMeses),
+      atualizacaoDias: naoInformado(body.atualizacaoDias) ? padrao.atualizacaoDias : dias(body.atualizacaoDias),
+      retencaoMeses: naoInformado(body.retencaoMeses) ? padrao.retencaoMeses : meses(body.retencaoMeses),
+      statusRenovacao: 'vigente',
+      cobradoEm: null,
+      charges: [],
+      events: [],
+      createdAt: now(),
+      updatedAt: now(),
+    };
+    registrarEvento(doc, actor, 'criacao', { note: 'Documento cadastrado' });
+    const result = await mutate(() => {
+      validity().docs.push(doc);
+      return { rev: state.rev, state: validityState(company.processId, company.id), document: decorarValidityDoc(doc, { completo: true }) };
+    });
+    return sendJson(res, 201, result);
+  }
+
+  const validityDocFileMatch = pathname.match(/^\/api\/validity\/docs\/([^/]+)\/file$/);
+  if (validityDocFileMatch && method === 'POST') {
+    const id = decodeURIComponent(validityDocFileMatch[1]);
+    const body = await readJson(req);
+    const actor = actorFrom(req);
+    const doc = requireValidityDoc(id);
+    const arquivo = await gravarArquivoValidity(body, actor);
+    const result = await mutate(() => {
+      const anterior = doc.file?.name || null;
+      doc.file = arquivo;
+      doc.updatedAt = now();
+      registrarEvento(doc, actor, 'anexo', {
+        campo: 'arquivo',
+        de: anterior,
+        para: arquivo.name,
+        note: anterior ? 'Arquivo substituído' : 'Arquivo anexado',
+      });
+      return { rev: state.rev, state: validityState(processoDaEmpresa(doc.companyId), doc.companyId), document: decorarValidityDoc(doc, { completo: true }) };
+    });
+    return sendJson(res, 200, result);
+  }
+
+  const validityDocChargeMatch = pathname.match(/^\/api\/validity\/docs\/([^/]+)\/charge$/);
+  if (validityDocChargeMatch && method === 'POST') {
+    const id = decodeURIComponent(validityDocChargeMatch[1]);
+    const actor = actorFrom(req);
+    const doc = requireValidityDoc(id);
+    const result = await mutate(() => {
+      const company = requireValidityCompany(doc.companyId);
+      const email = validityCobranca(company, [decorarValidityDoc(doc)]);
+      const to = optionalText(req.headers['x-scad-charge-to'], 200, 'destinatário') || email.to;
+      doc.statusRenovacao = 'em_cobranca';
+      doc.cobradoEm = now();
+      doc.charges.unshift({ at: now(), by: actor?.id || null, byName: actor?.name || null, to, subject: email.subject });
+      doc.charges = doc.charges.slice(0, 60);
+      doc.updatedAt = now();
+      registrarEvento(doc, actor, 'cobranca', { campo: 'status', de: 'vigente', para: 'em_cobranca', note: to ? `Cobrança para ${to}` : 'Cobrança registrada' });
+      return {
+        rev: state.rev,
+        state: validityState(processoDaEmpresa(doc.companyId), doc.companyId),
+        document: decorarValidityDoc(doc, { completo: true }),
+        email: { ...email, to, subject: to === email.to ? email.subject : email.subject },
+      };
+    });
+    return sendJson(res, 200, result);
+  }
+
+  const validityDocRenewMatch = pathname.match(/^\/api\/validity\/docs\/([^/]+)\/renew$/);
+  if (validityDocRenewMatch && method === 'POST') {
+    const id = decodeURIComponent(validityDocRenewMatch[1]);
+    const body = await readJson(req);
+    const actor = actorFrom(req);
+    const doc = requireValidityDoc(id);
+    const nova = dataDigitada(body.validade, 'nova validade');
+    if (!nova) throw new HttpError(400, 'Informe a nova validade.');
+    /* Regra do módulo: renovação só se concretiza com o documento atualizado. */
+    if (typeof body.data !== 'string' || !body.data) {
+      throw new HttpError(409, 'Anexe o documento atualizado para concluir a renovação.');
+    }
+    const arquivo = await gravarArquivoValidity(body, actor);
+    const result = await mutate(() => {
+      const anterior = doc.validade;
+      const arquivoAnterior = doc.file?.stored || null;
+      doc.file = arquivo;
+      doc.validade = nova;
+      doc.statusRenovacao = 'vigente';
+      doc.cobradoEm = null;
+      doc.updatedAt = now();
+      registrarEvento(doc, actor, 'renovacao', {
+        campo: 'validade',
+        de: anterior,
+        para: nova,
+        note: arquivoAnterior ? `Documento anterior: ${arquivoAnterior}` : 'Renovação com anexo',
+      });
+      return { rev: state.rev, state: validityState(processoDaEmpresa(doc.companyId), doc.companyId), document: decorarValidityDoc(doc, { completo: true }) };
+    });
+    return sendJson(res, 200, result);
+  }
+
+  const validityDocMatch = pathname.match(/^\/api\/validity\/docs\/([^/]+)$/);
+  if (validityDocMatch) {
+    const id = decodeURIComponent(validityDocMatch[1]);
+    if (method === 'GET') {
+      const doc = requireValidityDoc(id);
+      const company = validity().companies.find((item) => item.id === doc.companyId) || null;
+      const requirement = validity().requirements.find((item) => item.id === doc.requirementId) || null;
+      return sendJson(res, 200, { rev: state.rev, document: decorarValidityDoc(doc, { completo: true }), company, requirement });
+    }
+    if (method === 'PATCH') {
+      const body = await readJson(req);
+      const actor = actorFrom(req);
+      const result = await mutate(() => {
+        const v = validity();
+        const doc = requireValidityDoc(id);
+        if (body.name != null) {
+          const nome = text(body.name, 220, 'nome do documento');
+          registrarEvento(doc, actor, 'edicao', { campo: 'nome', de: doc.name, para: nome });
+          doc.name = nome;
+        }
+        if (body.responsible != null) {
+          const responsavel = optionalText(body.responsible, 120, 'responsável');
+          if (responsavel !== doc.responsible) {
+            registrarEvento(doc, actor, 'edicao', { campo: 'responsável', de: doc.responsible, para: responsavel });
+          }
+          doc.responsible = responsavel;
+        }
+        if (body.requirementId !== undefined) {
+          doc.requirementId = v.requirements.some((item) => item.id === body.requirementId) ? String(body.requirementId) : null;
+        }
+        if (body.hasValidity !== undefined) doc.hasValidity = body.hasValidity !== false;
+        if (body.validade !== undefined) {
+          const nova = dataDigitada(body.validade, 'validade');
+          if (doc.statusRenovacao === 'em_cobranca' && nova !== doc.validade) {
+            throw new HttpError(409, 'Documento em cobrança: a nova validade só entra com o anexo do documento atualizado (use "Renovar").');
+          }
+          if (nova !== doc.validade) {
+            registrarEvento(doc, actor, 'edicao', { campo: 'validade', de: doc.validade, para: nova });
+          }
+          doc.validade = nova;
+        }
+        // Campo em branco = "usa o padrão do requisito" (rodada 6): o formulário
+        // já vem preenchido, então limpar o campo é pedir o padrão de volta.
+        const padrao = padraoDoRequisito(doc.requirementId);
+        if (body.atualizacaoMeses !== undefined) {
+          doc.atualizacaoMeses = naoInformado(body.atualizacaoMeses) ? padrao.atualizacaoMeses : meses(body.atualizacaoMeses);
+        }
+        if (body.atualizacaoDias !== undefined) {
+          doc.atualizacaoDias = naoInformado(body.atualizacaoDias) ? padrao.atualizacaoDias : dias(body.atualizacaoDias);
+        }
+        if (body.retencaoMeses !== undefined) {
+          doc.retencaoMeses = naoInformado(body.retencaoMeses) ? padrao.retencaoMeses : meses(body.retencaoMeses);
+        }
+        doc.updatedAt = now();
+        return { rev: state.rev, state: validityState(processoDaEmpresa(doc.companyId), doc.companyId), document: decorarValidityDoc(doc, { completo: true }) };
+      });
+      return sendJson(res, 200, result);
+    }
+    if (method === 'DELETE') {
+      let arquivo = null;
+      let companyId = null;
+      const result = await mutate(() => {
+        const v = validity();
+        const doc = requireValidityDoc(id);
+        companyId = doc.companyId;
+        arquivo = doc.file?.stored || null;
+        v.docs = v.docs.filter((item) => item.id !== id);
+        return { rev: state.rev, state: validityState(processoDaEmpresa(companyId), companyId) };
+      });
+      if (arquivo) fs.rm(path.join(FILES_DIR, arquivo), { force: true }).catch(() => {});
+      return sendJson(res, 200, result);
+    }
+  }
+
   throw new HttpError(404, 'Rota de API não encontrada.');
 }
 
@@ -1716,6 +2675,10 @@ function fileOwner(stored) {
     if (doc.correction?.stored === stored) return { doc, file: doc.correction };
     const version = array(doc.versions).find((item) => item.stored === stored);
     if (version) return { doc, file: version };
+  }
+  /* Arquivos do módulo de validade usam a mesma pasta e o mesmo /files/. */
+  for (const doc of validity().docs) {
+    if (doc.file?.stored === stored) return { doc, file: doc.file };
   }
   return null;
 }

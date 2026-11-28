@@ -205,6 +205,56 @@ export function toast(message, kind = 'ok') {
   }, 3400);
 }
 
+/* ------------------------------------------------- troca de conteúdo */
+
+/** Movimento reduzido no sistema: nenhuma animação nova deve rodar. */
+export function semMovimento() {
+  return typeof window !== 'undefined' && window.matchMedia
+    ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    : false;
+}
+
+/**
+ * Entrada curta do bloco que **trocou no lugar** — filtro escolhido, lista
+ * refeita depois de salvar, requisito trocado na ficha. É a mesma linguagem da
+ * cascata de entrada das telas (`content-rise`), só que mais curta: aqui o resto
+ * da tela fica parado e só o bloco que mudou se mexe.
+ *
+ * Não é para a troca de tela: essa já tem o fade do `handleRouteChange`, e somar
+ * as duas daria animação em cima de animação.
+ *
+ * Devolve `true` quando animou de fato.
+ */
+export function animarTroca(host, { duracao = 160, deslocamento = 7, atraso = 0 } = {}) {
+  if (!host || typeof host.animate !== 'function') return false;
+  if (semMovimento()) return false;
+  host.animate(
+    [
+      { opacity: 0, transform: `translateY(${deslocamento}px)` },
+      { opacity: 1, transform: 'none' },
+    ],
+    { duration: duracao, delay: atraso, easing: 'cubic-bezier(0.2, 0.7, 0.25, 1)', fill: 'none' }
+  );
+  return true;
+}
+
+/**
+ * Anima todas as listas marcadas com `data-anima-lista` dentro de `raiz`.
+ *
+ * O marcador é o que evita amarrar animação a cada ação: quem troca a lista no
+ * lugar (filtro, mutação) não precisa saber que existe animação — o render
+ * encontra o marcador e anima. Lista parcial (busca digitada) não passa por aqui
+ * e continua instantânea, que é o certo para digitação.
+ */
+export function animarListasMarcadas(raiz, opcoes = {}) {
+  const alvos = raiz && typeof raiz.querySelectorAll === 'function' ? raiz.querySelectorAll('[data-anima-lista]') : [];
+  let animou = false;
+  for (const alvo of alvos) {
+    if (animarTroca(alvo, opcoes)) animou = true;
+  }
+  return animou;
+}
+
 /* --------------------------------------------------------------- diálogos */
 
 export function openSheet({ title, eyebrow = '', body = '', footer = '', wide = false, className = '', onClose = null }) {
@@ -329,6 +379,39 @@ export async function copyText(value) {
       return false;
     }
   }
+}
+
+/* ----------------------------------------------------------- planilha (CSV) */
+
+/**
+ * Receita única de CSV do SCAD — a mesma que o fluxo documental usa em
+ * `exportCsv`: separador `;` (o Excel em português abre assim), BOM UTF-8 para
+ * os acentos não saírem tortos e `text/csv;charset=utf-8` no download.
+ *
+ * Mora aqui, e não no `app.js`, porque o módulo Gestão de Terceiros também
+ * exporta: assim os dois lados escrevem exatamente o mesmo arquivo.
+ */
+export function csvCell(value) {
+  return `"${String(value ?? '').replace(/"/g, '""')}"`;
+}
+
+/** Texto do CSV inteiro (BOM + CRLF) — puro, sem tocar no DOM: dá para conferir. */
+export function textoCsv(linhas) {
+  const corpo = (linhas || []).map((linha) => (linha || []).map(csvCell).join(';')).join('\r\n');
+  return `\ufeff${corpo}`;
+}
+
+/** Baixa as linhas como `.csv` com o nome pedido. */
+export function baixarCsv(nome, linhas) {
+  const blob = new Blob([textoCsv(linhas)], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = nome;
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
 export function debounce(fn, wait) {

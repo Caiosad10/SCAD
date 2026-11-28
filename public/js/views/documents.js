@@ -286,7 +286,7 @@ export function renderDocuments(state) {
         `</div></div>`
       : '') +
     filterNote +
-    `<div id="doclist">${renderDocumentsList(state)}</div>` +
+    `<div id="doclist" data-anima-lista>${renderDocumentsList(state)}</div>` +
     `</div>`
   );
 }
