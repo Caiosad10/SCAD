@@ -1700,9 +1700,18 @@ const abrirSemEsperar = (acao, dataset = {}) => {
     /por WhatsApp/.test((depois?.events || []).find((e) => e.type === 'cobranca')?.note || ''),
     `cobrança: o evento da trilha diz por onde saiu (“${(depois?.events || []).find((e) => e.type === 'cobranca')?.note}”)`
   );
+  // Compatibilidade, sem depender do histórico: o campo é aditivo, e o
+  // serializador responde 'email' para tudo que não for 'whatsapp' — é o que
+  // faz a cobrança gravada ANTES do campo existir continuar legível.
+  const fonteServidor = fs.readFileSync(path.join(AQUI, '..', 'server.mjs'), 'utf8');
   checar(
-    (depois?.charges || []).slice(1).every((c) => c.channel === 'email'),
-    `cobrança: as cobranças sem o campo contam como e-mail (${(depois?.charges || []).length - 1} antiga(s))`
+    /channel: charge\.channel === 'whatsapp' \? 'whatsapp' : 'email'/.test(fonteServidor) &&
+      /'x-scad-charge-channel'\] === 'whatsapp' \? 'whatsapp' : 'email'/.test(fonteServidor),
+    'cobrança: campo aditivo — sem o cabeçalho (e sem o campo gravado) o caminho é e-mail'
+  );
+  checar(
+    (depois?.charges || []).every((c) => c.channel === 'email' || c.channel === 'whatsapp'),
+    `cobrança: toda cobrança da trilha sai com canal (${(depois?.charges || []).length} registros)`
   );
 
   await gravarTelefone(antes);

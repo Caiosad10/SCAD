@@ -435,9 +435,12 @@ dev) — as três irmãs seguem nomeando naturezas.
 nenhuma; nada é apagado do que foi marcado à mão). **Não** se chama "perfil": no SCAD "perfil" é o perfil
 de usuário/setor (`#/perfil`, `state.profiles`, `X-SCAD-Actor`) e o nome colidiria na tela e no código.
 
-**Verificação desta rodada:** `validity-check.mjs` **226/226** (asserções novas: célula "Em aberto",
-telefone ida-e-volta pela API, `data-wa` com DDI + assunto, `channel` no registro e na trilha,
-cobrança antiga contando como e-mail) e `validity-boot.mjs` **30/30**. No navegador: célula "Em aberto"
+**Verificação desta rodada:** `validity-check.mjs` **227/227** (asserções novas: célula "Em aberto",
+telefone ida-e-volta pela API, `data-wa` com DDI + assunto, `channel` no registro e na trilha, canal
+presente em toda cobrança e o campo aditivo provado no serializador) — rodado **duas vezes seguidas** para
+provar que é idempotente, porque o verificador grava uma cobrança de prova a cada execução (a primeira
+versão da asserção de compatibilidade dependia do histórico e quebrava na segunda rodada). Também
+`validity-boot.mjs` **30/30**. No navegador: célula "Em aberto"
 = 20 com a nota intacta; ficha `… · documentos@aurora.example.com · (67) 99123-4567 · 6 documentos…`;
 gaveta "Cobrar documento" com E-MAIL, WHATSAPP, assunto e mensagem; trilha com "por WhatsApp ·
 (67) 99123-4567". A empresa de demonstração **Aurora** ficou com um telefone de exemplo
