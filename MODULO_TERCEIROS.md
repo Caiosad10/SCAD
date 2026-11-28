@@ -397,4 +397,49 @@ requisito, zero exceção de console.
 
 **Nota operacional:** o servidor de dev (Node) carrega o módulo no boot — depois de mexer em `server.mjs`
 é preciso **reiniciar** `node server.mjs 4188`, senão o payload antigo continua sendo servido e o
-verificador acusa falhas do código novo medindo o servidor velho.
+verificador acusa falhas do código novo medindo o servidor velho. (Aconteceu de novo em 28/11: as
+asserções de telefone/canal falharam medindo o servidor velho, e passaram no primeiro restart.)
+
+## 14. Rodadas 7 a 9 de 27–28/11/2026 — correção assumida, trilha legível e v2.4.0
+
+Depois de uma **análise crítica independente** (`_critica-terceiros/LAUDO.md`, 45 capturas), uma sessão
+diferente assumiu a correção. Rodada 6 fechou o bloqueador; as rodadas 7 a 9 fecharam o resto e
+prepararam o deploy.
+
+**Rodada 7 — o filtro do Painel descreve a lista.** O bloco de baixo virou partição da união em quatro
+células (Em aberto / Vencendo / Falta entregar / Falta anexar) e cada célula abre exatamente o número que
+mostra, com a soma escrita na nota. A regra de exclusividade: **falta anexar ganha de vencendo** na
+contagem (documento vencido *sem arquivo* é "falta anexar"), e a linha continua com o selo da faixa.
+O filtro de cobrança **não** é uma quinta célula: é a **7ª célula da régua de contadores** — a grade é
+`repeat(7, …)` e as seis faixas deixavam a sétima coluna vazia. Ela é atributo (`emCobranca`), não faixa,
+e abre `#/terceiros/<pid>/vencimentos?cobranca=1`.
+
+**Rodada 8 — trilha sem jargão e versão.** `server.mjs` → `VERSION = '2.4.0'` (era 2.3.1, igual à
+produção). A trilha passou a traduzir o campo e os valores que o servidor grava crus
+(`campo: 'status'`, `de: 'vigente'`, `para: 'em_cobranca'` → "situação: Vigente → Em cobrança"), com
+**datas em dd/mm/aaaa** e o valor cru preservado no `title` — a prova não se perde.
+
+**Rodada 9 — telefone/WhatsApp e o canal da cobrança.** Campo aditivo `contactPhone` na empresa
+(`optionalText` 40; serializer, criar e editar), mostrado clicável (`tel:`) na ficha ao lado do e-mail.
+A cobrança ganhou **dois caminhos**: `GET /api/validity/docs/:id/charge-preview` devolve
+`{ to, phone, subject, body }` **sem registrar nada**, e o `POST .../charge` aceita
+`X-SCAD-Charge-Channel: whatsapp | email` (sem o cabeçalho é e-mail — o caminho de sempre). O registro
+guarda `channel` e `to` (telefone quando WhatsApp) e o evento da trilha sai como
+"Cobrança **por WhatsApp** para …". No cliente, o link é montado por `linkWhatsApp` (só dígitos; 10–11
+ganham `55`; 12–13 com `55` vão como estão; o resto **não abre** e avisa) e fica visível no
+`data-wa` do botão. A primeira célula do seletor virou **"Em aberto"** (era "Tudo que pede ação", nome de
+dev) — as três irmãs seguem nomeando naturezas.
+
+**Decidido para o v2.5.0 (não implementado):** *Modelos de catálogo* — lista nomeada de requisitos,
+**global do módulo**, aplicada na empresa como **cópia que soma** (editar o modelo não mexe em empresa
+nenhuma; nada é apagado do que foi marcado à mão). **Não** se chama "perfil": no SCAD "perfil" é o perfil
+de usuário/setor (`#/perfil`, `state.profiles`, `X-SCAD-Actor`) e o nome colidiria na tela e no código.
+
+**Verificação desta rodada:** `validity-check.mjs` **226/226** (asserções novas: célula "Em aberto",
+telefone ida-e-volta pela API, `data-wa` com DDI + assunto, `channel` no registro e na trilha,
+cobrança antiga contando como e-mail) e `validity-boot.mjs` **30/30**. No navegador: célula "Em aberto"
+= 20 com a nota intacta; ficha `… · documentos@aurora.example.com · (67) 99123-4567 · 6 documentos…`;
+gaveta "Cobrar documento" com E-MAIL, WHATSAPP, assunto e mensagem; trilha com "por WhatsApp ·
+(67) 99123-4567". A empresa de demonstração **Aurora** ficou com um telefone de exemplo
+(`(67) 99123-4567`) para o caminho do WhatsApp poder ser testado — é descartável.
+

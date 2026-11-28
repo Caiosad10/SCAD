@@ -631,8 +631,20 @@ checar(
   );
   checar(
     modos.filter((m) => m[2] === 'true').length === 1 && telaPainel.includes('data-mode="tudo" aria-pressed="true"'),
-    'painel: “Tudo que pede ação” é o modo padrão (um modo pressionado, e é ele)'
+    'painel: o modo da união é o padrão (um modo pressionado, e é ele)'
   );
+  // Rodada 9: a célula da união perdeu o nome de dev. "Em aberto" é estado, como
+  // as três naturezas irmãs — e a nota embaixo continua explicando a soma.
+  {
+    const rotulos = [...telaPainel.matchAll(
+      /data-mode="([a-z]+)" aria-pressed="[a-z]+"><span class="validity-pend__num">\d+<\/span><span class="validity-pend__label">([^<]+)</g
+    )].map((m) => `${m[1]}:${m[2]}`);
+    checar(
+      rotulos.join('|') === 'tudo:Em aberto|vencendo:Vencendo|entregar:Falta entregar|anexar:Falta anexar' &&
+        !telaPainel.includes('Tudo que pede ação'),
+      `painel: o seletor abre em "Em aberto" e as naturezas seguem (${rotulos.join(' · ')})`
+    );
+  }
   // CORRIGIDO EM 26/11 pelo usuário: a matriz virou **lista expansível**. Ela
   // funcionava, mas com 12 requisitos exigia rolagem lateral e foi reprovada
   // ("ter o scroll lateral/horizontal é bem ruim"). O que a lista tem de provar:
@@ -942,7 +954,7 @@ checar(
         (tudo.tela.match(/validity-critico--falta/g) || []).length === entregas &&
           (tudo.tela.match(/class="validity-critico"/g) || []).length === (a.criticos || []).length + semArquivoNovos &&
           ui.route.tab === 'painel',
-        `painel “Tudo que pede ação”: a união (${(a.criticos || []).length} críticos + ${semArquivoNovos} sem arquivo fora deles + ${entregas} a entregar), sem trocar de tela`
+        `painel “Em aberto”: a união (${(a.criticos || []).length} críticos + ${semArquivoNovos} sem arquivo fora deles + ${entregas} a entregar), sem trocar de tela`
       );
     }
     {
@@ -1536,8 +1548,10 @@ const abrirSemEsperar = (acao, dataset = {}) => {
   const d = await abrir('validity-new-company');
   const corpo = html(d?.innerHTML);
   checar(
-    ['v-co-name', 'v-co-cnpj', 'v-co-contact', 'v-co-email', 'v-co-notes', 'data-req-chiphost'].every((id) => corpo.includes(id)),
-    'Nova empresa: nome, CNPJ, contato, e-mail, observações e a seleção de requisitos'
+    ['v-co-name', 'v-co-cnpj', 'v-co-contact', 'v-co-email', 'v-co-phone', 'v-co-notes', 'data-req-chiphost'].every((id) =>
+      corpo.includes(id)
+    ),
+    'Nova empresa: nome, CNPJ, contato, e-mail, telefone/WhatsApp, observações e a seleção de requisitos'
   );
   const chips = html(d?.querySelector('[data-req-chiphost]')?.innerHTML);
   checar(
@@ -1631,6 +1645,68 @@ const abrirSemEsperar = (acao, dataset = {}) => {
       `Trilha: na tela do documento cobrado (${cobrado.name}) sai “situação: Vigente → Em cobrança”, sem o valor cru`
     );
   }
+}
+{
+  /* --- rodada 9: telefone/WhatsApp e o canal da cobrança ---
+     Fecha o ciclo sem sujar a bancada: guarda o telefone que estiver lá, escreve
+     um de teste, confere a ida e volta + o link + o canal, e devolve o que era. */
+  const lerEmpresa = async () =>
+    (await json(`/api/validity/state?processId=${encodeURIComponent(procA.id)}&companyId=${encodeURIComponent(empresaA.id)}`))
+      .dados?.company?.contactPhone || '';
+  const gravarTelefone = (valor) =>
+    json(`/api/validity/companies/${encodeURIComponent(empresaA.id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', 'X-SCAD-Actor': 'usr_terceiros' },
+      body: JSON.stringify({ contactPhone: valor }),
+    });
+
+  const antes = await lerEmpresa();
+  checar((await gravarTelefone('(67) 99123-4567')).status === 200, 'empresa: PATCH grava o telefone');
+  const lido = await lerEmpresa();
+  checar(lido === '(67) 99123-4567', `empresa: o telefone volta do servidor como foi digitado (${lido})`);
+
+  // A gaveta da cobrança (que agora só faz a prévia, sem registrar nada) monta o
+  // link do WhatsApp com DDI e o texto pronto.
+  const d = await abrir('validity-charge', { id: docId });
+  const corpo = html(d?.innerHTML);
+  const link = (corpo.match(/data-wa="([^"]+)"/) || [])[1] || '';
+  checar(
+    link.startsWith('https://wa.me/5567991234567?text=') &&
+      decodeURIComponent(link).includes('Solicitação de documentação atualizada'),
+    `cobrança: o botão do WhatsApp traz DDI + assunto + mensagem (${link.slice(0, 56)}…)`
+  );
+  checar(
+    corpo.includes('Abrir e-mail') && corpo.includes('Abrir no WhatsApp') && corpo.includes('quando você abrir um dos aplicativos'),
+    'cobrança: a gaveta oferece os dois caminhos e avisa que o registro sai na escolha'
+  );
+
+  // O canal entra no registro e na trilha.
+  const zap = await json(`/api/validity/docs/${docId}/charge`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-SCAD-Actor': 'usr_terceiros',
+      'X-SCAD-Charge-Channel': 'whatsapp',
+    },
+  });
+  checar(zap.dados?.email?.channel === 'whatsapp', `cobrança: o servidor registra por WhatsApp (${zap.dados?.email?.channel})`);
+  const depois = (await json(`/api/validity/docs/${docId}`)).dados?.document;
+  const ultima = (depois?.charges || [])[0] || {};
+  checar(
+    ultima.channel === 'whatsapp' && String(ultima.to || '').includes('99123'),
+    `cobrança: a última guarda canal e destino (${ultima.channel} · ${ultima.to})`
+  );
+  checar(
+    /por WhatsApp/.test((depois?.events || []).find((e) => e.type === 'cobranca')?.note || ''),
+    `cobrança: o evento da trilha diz por onde saiu (“${(depois?.events || []).find((e) => e.type === 'cobranca')?.note}”)`
+  );
+  checar(
+    (depois?.charges || []).slice(1).every((c) => c.channel === 'email'),
+    `cobrança: as cobranças sem o campo contam como e-mail (${(depois?.charges || []).length - 1} antiga(s))`
+  );
+
+  await gravarTelefone(antes);
+  checar((await lerEmpresa()) === antes, 'empresa: o telefone da bancada volta ao que estava antes da checagem');
 }
 {
   const d = await abrir('validity-add-requirements', { id: empresaA.id });

@@ -700,7 +700,7 @@ export function renderValidityPanel(data, options = {}) {
   // depois. O número de cada uma é quantas linhas ela abre — a regra pedida na
   // revisão de 27/11 ("o filtro tem que descrever a lista, não o contrário").
   const seletor = [
-    { modo: 'tudo', valor: conta.tudo, titulo: 'Tudo que pede ação', nota: 'vencendo + falta entregar + falta anexar' },
+    { modo: 'tudo', valor: conta.tudo, titulo: 'Em aberto', nota: 'vencendo + falta entregar + falta anexar' },
     { modo: 'vencendo', valor: conta.vencendo, titulo: 'Vencendo', nota: 'vencido, emergência ou urgência' },
     { modo: 'entregar', valor: conta.entregar, titulo: 'Falta entregar', nota: 'requisito do catálogo sem documento' },
     { modo: 'anexar', valor: conta.anexar, titulo: 'Falta anexar', nota: 'documento cadastrado sem arquivo' },
@@ -1869,6 +1869,13 @@ export function renderValidityCompany(data, companyId, options = {}) {
             company.contactEmail
           )}</a>`
         : `<span aria-hidden="true">·</span><span>sem e-mail de contato</span>`) +
+      // Telefone/WhatsApp (rodada 9): clicável como o e-mail, e é ele que a
+      // cobrança usa quando o operador escolhe abrir o WhatsApp.
+      (company.contactPhone
+        ? `<span aria-hidden="true">·</span><a href="tel:${esc(
+            String(company.contactPhone).replace(/[^\d+]/g, '')
+          )}">${esc(company.contactPhone)}</a>`
+        : '') +
       `<span aria-hidden="true">·</span><span>${plural(docs.length, 'documento', 'documentos')}</span>` +
       (semArquivo ? `<span aria-hidden="true">·</span><span>${fmtInt(semArquivo)} sem arquivo</span>` : '') +
       (emCobranca ? `<span aria-hidden="true">·</span><span>${fmtInt(emCobranca)} em cobrança</span>` : '') +

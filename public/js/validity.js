@@ -925,6 +925,20 @@ export function abrirEmpresa({ company = null } = {}) {
         }),
       }) +
       campo({
+        id: 'v-co-phone',
+        label: 'Telefone / WhatsApp',
+        optional: true,
+        hint: 'Destino da cobrança quando você escolhe abrir o WhatsApp. Pode ser celular ou fixo.',
+        control: inputText({
+          id: 'v-co-phone',
+          value: company?.contactPhone || '',
+          placeholder: '(67) 99999-9999',
+          maxlength: 40,
+          type: 'tel',
+          extra: 'inputmode="tel"',
+        }),
+      }) +
+      campo({
         id: 'v-co-notes',
         label: 'Observações',
         optional: true,
@@ -961,6 +975,7 @@ export function abrirEmpresa({ company = null } = {}) {
       cnpj: (dialog.querySelector('#v-co-cnpj')?.value || '').trim(),
       contactName: (dialog.querySelector('#v-co-contact')?.value || '').trim(),
       contactEmail: (dialog.querySelector('#v-co-email')?.value || '').trim(),
+      contactPhone: (dialog.querySelector('#v-co-phone')?.value || '').trim(),
       notes: (dialog.querySelector('#v-co-notes')?.value || '').trim(),
       requirementIds: [...selecionados],
     };
@@ -1628,30 +1643,91 @@ function abrirClienteEmail(email) {
   }
 }
 
-function sheetCobranca(doc, email) {
+/**
+ * Número para o `wa.me`: só dígitos, com o DDI do Brasil quando o número vem
+ * local (10–11 dígitos). O que não bate com nenhum formato é recusado — melhor
+ * avisar do que abrir a conversa de outra pessoa.
+ */
+function linkWhatsApp(phone, texto) {
+  const digitos = String(phone || '').replace(/\D/g, '');
+  let numero = '';
+  if (digitos.length === 10 || digitos.length === 11) numero = `55${digitos}`;
+  else if ((digitos.length === 12 || digitos.length === 13) && digitos.startsWith('55')) numero = digitos;
+  if (!numero) return null;
+  return `https://wa.me/${numero}?text=${encodeURIComponent(texto || '')}`;
+}
+
+/**
+ * Gaveta da cobrança (rodada 9): mostra o texto e **deixa escolher o caminho**.
+ * Nada é registrado até o operador abrir um dos aplicativos — e aí o registro
+ * guarda por onde saiu (`channel`), porque a trilha é prova.
+ */
+function sheetCobranca(doc, previa) {
+  const email = previa || { to: '', phone: '', subject: '', body: '' };
+  const linkZap = linkWhatsApp(email.phone, `${email.subject}\n\n${email.body}`);
   const dialog = openSheet({
-    title: 'Cobrança registrada',
+    title: 'Cobrar documento',
     eyebrow: doc.name,
     body:
-      `<p class="sheet__note">O documento está <b>em cobrança</b> e o evento entrou na trilha. ` +
-      `O envio é do aplicativo de e-mail do dispositivo — o SCAD não envia nada sozinho.</p>` +
-      `<div class="field"><label>Para</label><p class="validity-mail__to">${esc(
-        email?.to || 'sem destinatário — a empresa não tem e-mail de contato'
+      `<p class="sheet__note">A cobrança entra na trilha <b>quando você abrir um dos aplicativos</b>. ` +
+      `O envio é do aparelho — o SCAD não envia nada sozinho.</p>` +
+      `<div class="field"><label>E-mail</label><p class="validity-mail__to">${esc(
+        email.to || 'a empresa não tem e-mail de contato'
       )}</p></div>` +
-      `<div class="field"><label>Assunto</label><p class="validity-mail__subject">${esc(email?.subject || '')}</p></div>` +
-      `<div class="field"><label>Mensagem</label><pre class="validity-mail__body">${esc(email?.body || '')}</pre></div>`,
+      `<div class="field"><label>WhatsApp</label><p class="validity-mail__to">${esc(
+        email.phone
+          ? linkZap
+            ? email.phone
+            : `${email.phone} — não parece completo, confira antes de usar`
+          : 'a empresa não tem telefone cadastrado'
+      )}</p></div>` +
+      `<div class="field"><label>Assunto</label><p class="validity-mail__subject">${esc(email.subject || '')}</p></div>` +
+      `<div class="field"><label>Mensagem</label><pre class="validity-mail__body">${esc(email.body || '')}</pre></div>`,
     footer:
       `<button type="button" class="btn btn--ghost" data-copy>${icon('copy', 15)} Copiar mensagem</button>` +
       `<span class="spacer"></span>` +
       `<button type="button" class="btn btn--ghost" data-close>Fechar</button>` +
+      `<button type="button" class="btn btn--secondary" data-zap${
+        linkZap ? ` data-wa="${esc(linkZap)}"` : ' disabled title="A empresa não tem um telefone utilizável"'
+      }>${icon('external', 15)} Abrir no WhatsApp</button>` +
       `<button type="button" class="btn btn--primary" data-mail>${icon('external', 15)} Abrir e-mail</button>`,
   });
-  dialog.querySelector('[data-mail]')?.addEventListener('click', () => {
-    const ok = abrirClienteEmail(email);
-    toast(ok ? 'Abrindo o aplicativo de e-mail…' : 'Não foi possível abrir o e-mail — copie a mensagem.', ok ? 'ok' : 'err');
+
+  /** Registra a cobrança no canal escolhido e devolve a resposta do servidor. */
+  const registrar = async (channel) => {
+    const to = channel === 'whatsapp' ? email.phone : email.to;
+    const res = await api.validityCharge(doc.id, { channel, to });
+    await syncAfterMutation(res);
+    return res;
+  };
+
+  dialog.querySelector('[data-mail]')?.addEventListener('click', async () => {
+    try {
+      const res = await registrar('email');
+      const ok = abrirClienteEmail(res?.email || email);
+      toast(ok ? 'Cobrança registrada — abrindo o e-mail…' : 'Registrada. Não abriu o e-mail: copie a mensagem.', ok ? 'ok' : 'err');
+      dialog.close?.();
+    } catch (err) {
+      toast(err.message, 'err');
+    }
   });
+
+  dialog.querySelector('[data-zap]')?.addEventListener('click', async () => {
+    try {
+      const res = await registrar('whatsapp');
+      // O endereço já está no botão (`data-wa`), montado com o telefone da
+      // empresa: o clique só registra e abre.
+      const link = dialog.querySelector('[data-zap]')?.dataset?.wa || '';
+      if (link) window.open(link, '_blank', 'noopener');
+      toast(link ? 'Cobrança registrada — abrindo o WhatsApp…' : 'Registrada. Confira o telefone para abrir o WhatsApp.', link ? 'ok' : 'err');
+      dialog.close?.();
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  });
+
   dialog.querySelector('[data-copy]')?.addEventListener('click', async () => {
-    const texto = `Para: ${email?.to || ''}\nAssunto: ${email?.subject || ''}\n\n${email?.body || ''}`;
+    const texto = `Assunto: ${email.subject || ''}\n\n${email.body || ''}`;
     const ok = await copyText(texto);
     toast(ok ? 'Mensagem copiada.' : 'Não foi possível copiar.', ok ? 'ok' : 'err');
   });
@@ -1661,14 +1737,10 @@ async function cobrarDocumento(docId) {
   const doc = buscarDoc(docId);
   if (!doc) return;
   try {
-    const res = await api.validityCharge(docId);
-    const email = res?.email || { to: '', subject: '', body: '' };
-    // Abre o cliente de e-mail do dispositivo logo depois do registro; a gaveta
-    // fica com o texto para o caso de não haver aplicativo de e-mail configurado.
-    abrirClienteEmail(email);
-    await syncAfterMutation(res);
-    sheetCobranca(doc, email);
-    toast('Cobrança registrada na trilha.');
+    // A prévia monta o texto sem registrar nada: quem registra é a escolha do
+    // caminho (e-mail ou WhatsApp), na gaveta.
+    const res = await api.validityChargePreview(docId);
+    sheetCobranca(doc, res?.email || { to: '', phone: '', subject: '', body: '' });
   } catch (err) {
     toast(err.message, 'err');
   }
@@ -1760,9 +1832,9 @@ function trilhaHtml(res) {
           .map(
             (charge) =>
               `<li><b>${esc(charge.subject || 'Cobrança')}</b>` +
-              `<span>${esc(charge.to || 'sem destinatário')} · ${esc(
-                dataBR(String(charge.at || '').slice(0, 10))
-              )} · ${esc(charge.byName || 'sem autor')}</span></li>`
+              `<span>${charge.channel === 'whatsapp' ? 'por WhatsApp' : 'por e-mail'} · ${esc(
+                charge.to || 'sem destinatário'
+              )} · ${esc(dataBR(String(charge.at || '').slice(0, 10)))} · ${esc(charge.byName || 'sem autor')}</span></li>`
           )
           .join('') +
         `</ul></div>`

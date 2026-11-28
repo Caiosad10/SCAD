@@ -947,6 +947,9 @@ function normalizeValidity(input) {
       cnpj: String(item.cnpj || '').slice(0, 24),
       contactName: String(item.contactName || '').slice(0, 120),
       contactEmail: String(item.contactEmail || '').slice(0, 160),
+      // Telefone/WhatsApp (rodada 9): campo aditivo — empresa antiga continua
+      // válida e a cobrança cai no e-mail quando ele não existe.
+      contactPhone: String(item.contactPhone || '').slice(0, 40),
       notes: String(item.notes || '').slice(0, 1000),
       processId: processosValidos.has(String(item.processId)) ? String(item.processId) : processoPadrao,
       requirementIds: array(item.requirementIds)
@@ -978,6 +981,9 @@ function normalizeValidity(input) {
         byName: charge.byName || null,
         to: String(charge.to || '').slice(0, 200),
         subject: String(charge.subject || '').slice(0, 200),
+        // Por onde a cobrança saiu. As antigas (antes da rodada 9) não têm o
+        // campo e contam como e-mail, que era o único caminho então.
+        channel: charge.channel === 'whatsapp' ? 'whatsapp' : 'email',
       })),
       events: array(item.events).slice(0, 200).map((evento) => ({
         at: evento.at || null,
@@ -1263,7 +1269,7 @@ function validityCobranca(company, docs) {
     `Atenciosamente,`,
     `Gestão de Terceiros — CITRA`,
   ].join('\n');
-  return { to: company.contactEmail || '', subject, body };
+  return { to: company.contactEmail || '', phone: company.contactPhone || '', subject, body };
 }
 
 /* ------------------------------------------------------------------ API */
@@ -2387,6 +2393,7 @@ async function handleApi(req, res, pathname, url) {
         cnpj: optionalText(body.cnpj, 24, 'CNPJ'),
         contactName: optionalText(body.contactName, 120, 'contato'),
         contactEmail: optionalText(body.contactEmail, 160, 'e-mail de contato'),
+        contactPhone: optionalText(body.contactPhone, 40, 'telefone'),
         notes: optionalText(body.notes, 1000, 'observações'),
         requirementIds: array(body.requirementIds).map(String).filter((id) => validos.has(id)),
         createdAt: now(),
@@ -2438,6 +2445,7 @@ async function handleApi(req, res, pathname, url) {
         if (body.cnpj != null) company.cnpj = optionalText(body.cnpj, 24, 'CNPJ');
         if (body.contactName != null) company.contactName = optionalText(body.contactName, 120, 'contato');
         if (body.contactEmail != null) company.contactEmail = optionalText(body.contactEmail, 160, 'e-mail de contato');
+        if (body.contactPhone != null) company.contactPhone = optionalText(body.contactPhone, 40, 'telefone');
         if (body.notes != null) company.notes = optionalText(body.notes, 1000, 'observações');
         if (body.requirementIds != null) {
           const validos = new Set(v.requirements.map((item) => item.id));
@@ -2529,26 +2537,43 @@ async function handleApi(req, res, pathname, url) {
     return sendJson(res, 200, result);
   }
 
+  /**
+   * Prévia da cobrança (rodada 9): o mesmo texto do e-mail, para a gaveta montar
+   * o e-mail **ou** o WhatsApp sem registrar nada ainda. O registro acontece no
+   * POST abaixo, quando o operador escolhe por onde mandar.
+   */
+  const validityDocChargePreviewMatch = pathname.match(/^\/api\/validity\/docs\/([^/]+)\/charge-preview$/);
+  if (validityDocChargePreviewMatch && method === 'GET') {
+    const id = decodeURIComponent(validityDocChargePreviewMatch[1]);
+    const doc = requireValidityDoc(id);
+    const company = requireValidityCompany(doc.companyId);
+    return sendJson(res, 200, { email: validityCobranca(company, [decorarValidityDoc(doc)]) });
+  }
+
   const validityDocChargeMatch = pathname.match(/^\/api\/validity\/docs\/([^/]+)\/charge$/);
   if (validityDocChargeMatch && method === 'POST') {
     const id = decodeURIComponent(validityDocChargeMatch[1]);
     const actor = actorFrom(req);
     const doc = requireValidityDoc(id);
+    // Por onde a cobrança sai. Sem o cabeçalho é e-mail — o caminho de sempre.
+    const channel = req.headers['x-scad-charge-channel'] === 'whatsapp' ? 'whatsapp' : 'email';
     const result = await mutate(() => {
       const company = requireValidityCompany(doc.companyId);
       const email = validityCobranca(company, [decorarValidityDoc(doc)]);
-      const to = optionalText(req.headers['x-scad-charge-to'], 200, 'destinatário') || email.to;
+      const padrao = channel === 'whatsapp' ? email.phone : email.to;
+      const to = optionalText(req.headers['x-scad-charge-to'], 200, 'destinatário') || padrao;
       doc.statusRenovacao = 'em_cobranca';
       doc.cobradoEm = now();
-      doc.charges.unshift({ at: now(), by: actor?.id || null, byName: actor?.name || null, to, subject: email.subject });
+      doc.charges.unshift({ at: now(), by: actor?.id || null, byName: actor?.name || null, to, subject: email.subject, channel });
       doc.charges = doc.charges.slice(0, 60);
       doc.updatedAt = now();
-      registrarEvento(doc, actor, 'cobranca', { campo: 'status', de: 'vigente', para: 'em_cobranca', note: to ? `Cobrança para ${to}` : 'Cobrança registrada' });
+      const comoFoi = channel === 'whatsapp' ? 'por WhatsApp' : 'por e-mail';
+      registrarEvento(doc, actor, 'cobranca', { campo: 'status', de: 'vigente', para: 'em_cobranca', note: to ? `Cobrança ${comoFoi} para ${to}` : 'Cobrança registrada' });
       return {
         rev: state.rev,
         state: validityState(processoDaEmpresa(doc.companyId), doc.companyId),
         document: decorarValidityDoc(doc, { completo: true }),
-        email: { ...email, to, subject: to === email.to ? email.subject : email.subject },
+        email: { ...email, to, channel },
       };
     });
     return sendJson(res, 200, result);

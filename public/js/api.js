@@ -16,11 +16,12 @@ export function configure({ actor, process }) {
   if (process !== undefined) processId = process || null;
 }
 
-async function request(method, url, body) {
+async function request(method, url, body, extraHeaders) {
   const headers = {};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (actorId) headers['X-SCAD-Actor'] = actorId;
   if (processId) headers['X-SCAD-Process'] = processId;
+  if (extraHeaders) Object.assign(headers, extraHeaders);
 
   let response;
   try {
@@ -126,7 +127,15 @@ export const api = {
   validityAddDoc: (payload) => request('POST', '/api/validity/docs', payload),
   validityUpdateDoc: (id, payload) => request('PATCH', `/api/validity/docs/${encodeURIComponent(id)}`, payload),
   validityAttachFile: (id, payload) => request('POST', `/api/validity/docs/${encodeURIComponent(id)}/file`, payload),
-  validityCharge: (id) => request('POST', `/api/validity/docs/${encodeURIComponent(id)}/charge`),
+  // A prévia monta o texto sem registrar nada; o POST registra e diz por onde
+  // saiu (`channel`: 'email' | 'whatsapp' — rodada 9).
+  validityChargePreview: (id) =>
+    request('GET', `/api/validity/docs/${encodeURIComponent(id)}/charge-preview`),
+  validityCharge: (id, extras = {}) =>
+    request('POST', `/api/validity/docs/${encodeURIComponent(id)}/charge`, undefined, {
+      ...(extras.to ? { 'X-SCAD-Charge-To': extras.to } : {}),
+      ...(extras.channel ? { 'X-SCAD-Charge-Channel': extras.channel } : {}),
+    }),
   validityRenew: (id, payload) => request('POST', `/api/validity/docs/${encodeURIComponent(id)}/renew`, payload),
   validityDeleteDoc: (id) => request('DELETE', `/api/validity/docs/${encodeURIComponent(id)}`),
 };
